@@ -13,6 +13,7 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
 3. Rewrites the mirrored context so it acts on the remote machine:
    - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
    - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
+   - User-scope and local-scope MCP servers from the remote `~/.claude.json` load too, with Claude Code's precedence: local over the project's `.mcp.json` over user. A stdio server starts by name through `remote-server.mjs` on the remote host, which reads its command and env there and expands `${VAR}` with the remote environment, so neither reaches the client. HTTP and SSE servers keep their URL and headers; a `localhost` URL gets an SSH tunnel.
    - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. Servers that run the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` stay local.
    - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session.
 4. Starts `claude` in the mirror with:
@@ -73,7 +74,7 @@ When `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.mcp.json` change on the remote ma
 
 1. Ask Claude to call `mcp__claude-remote__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
 2. Run `/reload-skills` for skills, or `/reload-plugins` for hooks, agents and plugins.
-3. Restart the session for `.mcp.json` changes.
+3. Restart the session for `.mcp.json` and `~/.claude.json` MCP server changes.
 
 ## Configuration
 
@@ -83,7 +84,7 @@ When `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.mcp.json` change on the remote ma
 | `CLAUDE_REMOTE_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
 | `CLAUDE_REMOTE_HOME` | `~/.claude-remote` | Where mirrors and generated MCP configs live. |
 | `CLAUDE_REMOTE_CLAUDE` | `claude` | Claude Code executable. |
-| `CLAUDE_REMOTE_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. It applies to `bash` only; hooks and MCP servers keep the login environment. |
+| `CLAUDE_REMOTE_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
 
 On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
 

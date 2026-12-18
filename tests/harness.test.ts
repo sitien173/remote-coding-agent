@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -162,6 +162,51 @@ test("syncContext mirrors context and points hooks and MCP servers at the remote
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(readFileSync(join(root, "hook-in.json"), "utf8"), '{"tool":"x"}');
   assert.equal(readFileSync(join(root, "hook-dir.txt"), "utf8"), root);
+});
+
+test("syncContext loads the remote ~/.claude.json user and local MCP servers", async () => {
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-claudejson-")));
+  const print = (label: string) => ({
+    command: "node",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal MCP config placeholder
+    args: ["-e", `console.log("${label}|" + process.argv[1] + "|" + process.env.X)`, "${GREETING:-hi}"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal MCP config placeholder
+    env: { X: "${GREETING:-x}y" },
+  });
+  const claudeJson = {
+    mcpServers: {
+      greet: { ...print("user"), timeout: 5000 },
+      both: print("user"),
+      web: { type: "http", url: "http://localhost:9911/mcp", headers: { Authorization: "Bearer t" } },
+    },
+    projects: {
+      [project]: { mcpServers: { both: print("local") } },
+      "/elsewhere": { mcpServers: { other: print("x") } },
+    },
+  };
+  // CLAUDE_CONFIG_DIR reaches the fake remote host too, so the remote server reads this file.
+  writeFileSync(join(env.CLAUDE_CONFIG_DIR, ".claude.json"), JSON.stringify(claudeJson));
+  const runServer = (s: { command: string; args: string[] }) =>
+    spawnSync(s.command, s.args, { encoding: "utf8", input: "" }).stdout;
+  try {
+    const { mcpConfig, forwards } = await syncContext({ host: "fake", root: project });
+    const servers = JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers;
+    assert.equal(servers.other, undefined);
+    assert.deepEqual(servers.web, claudeJson.mcpServers.web);
+    assert.ok(forwards.includes(9911));
+    assert.equal(servers.greet.timeout, 5000);
+    // The client config names the server; its command and env stay on the remote host.
+    assert.ok(!JSON.stringify(servers.greet).includes("GREETING"));
+    assert.equal(runServer(servers.greet), "user|hi|xy\n");
+    assert.equal(runServer(servers.both), "local|hi|xy\n");
+
+    process.env.CLAUDE_REMOTE_ENV = "echo noise; GREETING=hello bash -c";
+    const withEnv = JSON.parse(readFileSync((await syncContext({ host: "fake", root: project })).mcpConfig, "utf8"));
+    assert.equal(runServer(withEnv.mcpServers.greet), "user|hello|helloy\n");
+  } finally {
+    delete process.env.CLAUDE_REMOTE_ENV;
+    rmSync(join(env.CLAUDE_CONFIG_DIR, ".claude.json"));
+  }
 });
 
 test("syncContext copies only the context parts of .claude", async () => {

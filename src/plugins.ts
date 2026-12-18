@@ -23,6 +23,12 @@ const readJson = (file: string): Json | undefined =>
 /** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. */
 const expand = (s: string) => s.replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
 
+/** The port of an MCP URL on localhost, which needs forwarding to reach the server on the remote host. */
+export function localPort(raw: string): number | undefined {
+  const url = URL.canParse(expand(raw)) ? new URL(expand(raw)) : undefined;
+  return url && LOCAL_HOSTS.has(url.hostname) && url.port ? Number(url.port) : undefined;
+}
+
 /** The file that declares a plugin's MCP servers, and the object inside it that holds them. */
 function mcpDeclaration(root: string): { file: string; json: Json; servers: Record<string, Server> } | undefined {
   const manifestFile = join(root, ".claude-plugin", "plugin.json");
@@ -64,8 +70,8 @@ export function remotePlugins(
     let rewritten = false;
     for (const [name, server] of Object.entries(decl.servers)) {
       if (typeof server.url === "string") {
-        const url = URL.canParse(expand(server.url)) ? new URL(expand(server.url)) : undefined;
-        if (url && LOCAL_HOSTS.has(url.hostname) && url.port) forwards.add(Number(url.port));
+        const port = localPort(server.url);
+        if (port) forwards.add(port);
       } else if (server.command && !USES_PLUGIN_FILES.test(JSON.stringify([server.command, server.args]))) {
         decl.servers[name] = sshStdio(r, { ...server, command: server.command }) as Server;
         rewritten = true;

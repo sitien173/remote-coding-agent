@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-import { configDir, remotePlugins } from "./plugins.ts";
+import { configDir, localPort, remotePlugins } from "./plugins.ts";
 import { login, q, type Remote, run, sshArgv, sshStdio } from "./remote.ts";
 
 /** Project files and directories Claude Code reads its context from. Everything else in .claude stays remote. */
@@ -143,18 +143,26 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
   return servers;
 }
 
+type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json> };
+
 /**
- * Reads the remote home directory and copies remote-server.mjs to ~/.cache/claude-remote on the remote host, named by
- * its content hash so an unchanged file is not sent again. One SSH round trip.
+ * Reads the remote home directory, copies remote-server.mjs to ~/.cache/claude-remote on the remote host, named by
+ * its content hash so an unchanged file is not sent again, and lists the MCP servers of the remote ~/.claude.json.
+ * One SSH round trip.
  */
-async function prepareHost(host: string): Promise<{ home: string; server: string }> {
+async function prepareHost(r: Remote): Promise<{ home: string; server: string; claudeJson: ClaudeJsonServers }> {
   const code = readFileSync(REMOTE_SERVER);
   const name = `.cache/claude-remote/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
-  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/claude-remote && cat > "$f.$$" && mv "$f.$$" "$f"; }; }`;
-  const res = await run({ host, root: "" }, script, { input: code });
-  const home = res.stdout.toString("utf8").trim();
-  if (res.code || !home) throw new Error(`cannot prepare ${host} (exit ${res.code}): ${res.stderr}`);
-  return { home, server: posix.join(home, name) };
+  const list = login(`exec node "$HOME"/${name} list-mcp ${q(r.root)}`);
+  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/claude-remote && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
+  const res = await run({ host: r.host, root: "" }, script, { input: code });
+  const [home, ...rest] = res.stdout.toString("utf8").split("\n");
+  if (res.code || !home.trim()) throw new Error(`cannot prepare ${r.host} (exit ${res.code}): ${res.stderr}`);
+  let claudeJson: ClaudeJsonServers = {};
+  try {
+    claudeJson = JSON.parse(rest.join("\n") || "{}");
+  } catch {}
+  return { home: home.trim(), server: posix.join(home.trim(), name), claudeJson };
 }
 
 /**
@@ -168,7 +176,7 @@ export async function syncContext(r: Remote) {
   for (const f of ["settings.json", "settings.local.json"]) rewriteHooks(r, join(mirror, ".claude", f));
 
   // A session in the remote home already has the user files in its project mirror.
-  const { home, server } = await prepareHost(r.host);
+  const { home, server, claudeJson } = await prepareHost(r);
   for (const f of INSTRUCTIONS) await inlineFileImports(r, home, join(mirror, f), posix.join(r.root, f));
   let userDir: string | undefined;
   let remoteUser: Json = {};
@@ -197,7 +205,24 @@ export async function syncContext(r: Remote) {
     settings,
     JSON.stringify({ enabledPlugins, ...(remoteUser.hooks ? { hooks: remoteUser.hooks } : {}) }, null, 2),
   );
-  const servers = remoteMcpServers(r, join(mirror, ".mcp.json"));
+  // MCP servers in Claude Code's order: local scope over the project's .mcp.json over user scope.
+  // A stdio server from ~/.claude.json starts by name, so its command and env stay on the remote host.
+  const forwards: number[] = [];
+  const fromClaudeJson = (scope: Record<string, Json> = {}) =>
+    Object.fromEntries(
+      Object.entries(scope).map(([name, s]) => {
+        if (typeof s.url !== "string")
+          return [name, sshStdio(r, { ...s, command: "node", args: [server, "mcp", r.root, name] })];
+        const port = localPort(s.url);
+        if (port) forwards.push(port);
+        return [name, s];
+      }),
+    );
+  const servers: Record<string, Json> = {
+    ...fromClaudeJson(claudeJson.user),
+    ...remoteMcpServers(r, join(mirror, ".mcp.json")),
+    ...fromClaudeJson(claudeJson.local),
+  };
   rmSync(join(mirror, ".mcp.json"), { force: true });
 
   const env: Record<string, string> = { CLAUDE_REMOTE_HOST: r.host, CLAUDE_REMOTE_ROOT: r.root };
@@ -207,20 +232,30 @@ export async function syncContext(r: Remote) {
   }
   // bash: one SSH session to a server on the remote host. Claude Code aborts idle stdio tool calls after 30 minutes;
   // a per-server timeout above the 60 minute bash limit lifts that.
-  servers.remote = sshStdio(r, {
-    command: "node",
-    args: [server, "bash", r.host, ...(process.env.CLAUDE_REMOTE_ENV ? [process.env.CLAUDE_REMOTE_ENV] : [])],
-    timeout: 3_660_000,
-  });
+  servers.remote = sshStdio(
+    r,
+    {
+      command: "node",
+      args: [server, "bash", r.host, ...(process.env.CLAUDE_REMOTE_ENV ? [process.env.CLAUDE_REMOTE_ENV] : [])],
+      timeout: 3_660_000,
+    },
+    // It loads CLAUDE_REMOTE_ENV itself, and falls back to the login environment when that fails.
+    { userEnv: false },
+  );
   // sync_context writes the local mirror, so it runs on the client.
   servers["claude-remote"] = { command: process.execPath, args: [MCP_ENTRY], env };
   // A global install starts faster than npx. Allowed: the project, the remote home for user skills, and /tmp.
   const fsStart = `command -v mcp-server-filesystem >/dev/null 2>&1 && exec mcp-server-filesystem "$@" || exec npx -y ${FS_PACKAGE} "$@"`;
-  servers.fs = sshStdio(r, {
-    command: "sh",
-    args: ["-c", fsStart, "sh", ...new Set([r.root, home || r.root, "/tmp"])],
-  });
+  servers.fs = sshStdio(
+    r,
+    {
+      command: "sh",
+      args: ["-c", fsStart, "sh", ...new Set([r.root, home || r.root, "/tmp"])],
+    },
+    { userEnv: false },
+  );
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: servers }, null, 2));
+  const plugin = remotePlugins(r, plugins, enabledPlugins);
   return {
     mirror,
     mcpConfig,
@@ -228,6 +263,7 @@ export async function syncContext(r: Remote) {
     home,
     userDir,
     warnings: warnings.filter(Boolean).join("\n"),
-    ...remotePlugins(r, plugins, enabledPlugins),
+    pluginDirs: plugin.pluginDirs,
+    forwards: [...new Set([...forwards, ...plugin.forwards])],
   };
 }

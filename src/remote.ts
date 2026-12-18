@@ -34,16 +34,27 @@ export function sshArgv(host: string): string[] {
   return [...base, "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", ...mux, host];
 }
 
-/** A stdio MCP server entry rewritten to start over ssh in r.root. Other fields, such as timeout, stay. */
+/**
+ * A stdio MCP server entry rewritten to start over ssh in r.root. Other fields, such as timeout, stay.
+ * With CLAUDE_REMOTE_ENV set, the server starts in that shell, so it sees the user's interactive environment the way
+ * it would under a Claude Code started from that shell. userEnv: false keeps the faster login shell.
+ */
 export function sshStdio(
   r: Remote,
   server: { command: string; args?: string[]; env?: Record<string, string> } & Record<string, unknown>,
+  { userEnv = true } = {},
 ): Record<string, unknown> {
   const { command, args = [], env = {}, ...rest } = server;
-  const vars = Object.entries(env).map(([k, v]) => `${k}=${q(String(v))}`);
-  const exec = ["exec", ...(vars.length ? ["env", ...vars] : []), ...[command, ...args].map(q)].join(" ");
+  const vars = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  const argv = [...(vars.length ? ["env", ...vars] : []), command, ...args].map(q).join(" ");
+  const envCmd = userEnv ? process.env.CLAUDE_REMOTE_ENV : undefined;
+  // Startup files may print to stdout, which carries the MCP stream. They print into /dev/null; fd 3 keeps the real
+  // stdout and the server gets it back.
+  const start = envCmd
+    ? `exec 3>&1 >/dev/null && ${envCmd} ${q('exec "$@" >&3 3>&-')} _ ${argv}`
+    : login(`exec ${argv}`);
   const [cmd, ...ssh] = sshArgv(r.host);
-  return { ...rest, command: cmd, args: [...ssh, `cd ${q(r.root)} && ${login(exec)}`] };
+  return { ...rest, command: cmd, args: [...ssh, `cd ${q(r.root)} && ${start}`] };
 }
 
 /** Runs a POSIX shell script on the remote host, inside r.root when set. */

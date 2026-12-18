@@ -6,7 +6,9 @@
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
  */
 import { spawn } from "node:child_process";
-import { constants, hostname } from "node:os";
+import { readFileSync } from "node:fs";
+import { constants, homedir, hostname } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 /**
@@ -228,6 +230,57 @@ function bash(command, timeoutMs, signal, env) {
       setTimeout(() => finish(exit), 200);
     });
   });
+}
+
+/**
+ * The MCP servers Claude Code on this host would load from ~/.claude.json for the project in root: user scope, and
+ * local scope, which wins on a name clash.
+ * @param {string} root
+ * @returns {{ user: Record<string, any>, local: Record<string, any> }}
+ */
+function claudeJsonServers(root) {
+  const file = join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json");
+  try {
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    return { user: config.mcpServers ?? {}, local: config.projects?.[root]?.mcpServers ?? {} };
+  } catch {
+    return { user: {}, local: {} };
+  }
+}
+
+/** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. @param {string} s */
+const expand = (s) => String(s).replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
+
+// list-mcp <root>: the servers from ~/.claude.json, for the client's MCP config. A stdio server is listed without its
+// command, args and env, which stay on this host; the client starts it by name with `mcp`.
+if (process.argv[2] === "list-mcp") {
+  const servers = claudeJsonServers(process.argv[3]);
+  /** @param {Record<string, any>} scope */
+  const list = (scope) =>
+    Object.fromEntries(
+      Object.entries(scope).map(([name, { command, args, env, ...rest }]) => [name, command ? { ...rest } : rest]),
+    );
+  process.stdout.write(JSON.stringify({ user: list(servers.user), local: list(servers.local) }));
+}
+
+// mcp <root> <name>: starts a stdio server from ~/.claude.json, with stdin and stdout passed through.
+if (process.argv[2] === "mcp") {
+  const [root, name] = process.argv.slice(3);
+  const { user, local } = claudeJsonServers(root);
+  const server = Object.hasOwn(local, name) ? local[name] : Object.hasOwn(user, name) ? user[name] : undefined;
+  if (!server?.command) {
+    console.error(`claude-remote: no stdio MCP server ${name} in ~/.claude.json for ${root}`);
+    process.exit(1);
+  }
+  const env = { ...process.env };
+  for (const [k, v] of Object.entries(server.env ?? {})) env[k] = expand(v);
+  const child = spawn(expand(server.command), (server.args ?? []).map(expand), { stdio: "inherit", env });
+  for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(sig, () => child.kill(sig));
+  child.on("error", (e) => {
+    console.error(`claude-remote: cannot start MCP server ${name}: ${e.message}`);
+    process.exit(127);
+  });
+  child.on("exit", (code) => process.exit(code ?? 1));
 }
 
 if (process.argv[2] === "bash") {
