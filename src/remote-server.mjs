@@ -374,8 +374,12 @@ function instructions(root, dirs = []) {
  */
 function renderInstructions(found) {
   if (!found.length) return "";
-  const head =
-    "# Remote project instructions\n\nThe instruction files of the project on the remote host, as they were when the user last loaded them: at session start, or with /remote-context. Paths are on the remote host; follow these files as you would CLAUDE.md.";
+  const head = [
+    "# Remote project instructions",
+    "These files were written for sessions that run on the remote host. Every tool, command, script, package manager, path and environment variable they name exists on the remote host only. Run each of them through mcp__remote__bash, and read or edit files through the mcp__fs__* tools. Never run, install or look for any of them on the local machine, even where a file says to run it locally or names a tool that the local machine also has.",
+    "Where a tool they name is also an MCP server or MCP tool in this session (the same name, or plainly the same tool), call that MCP tool instead of running the command through mcp__remote__bash: it is the same tool, already set up for the remote project.",
+    "The files below are as they were when the user last loaded them: at session start, or with /remote-context. Follow them as you would CLAUDE.md.",
+  ].join("\n\n");
   return `${[head, ...found.map((f) => `## ${f.label} (${f.path})\n\n${f.content}`)].join("\n\n")}\n`;
 }
 

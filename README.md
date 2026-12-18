@@ -54,7 +54,7 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 
 ## Remote instructions
 
-At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.claude-remote/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`.
+At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.claude-remote/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
 
 ```text
 Launch   claude-remote <host> <dir>
