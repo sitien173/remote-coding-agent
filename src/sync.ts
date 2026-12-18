@@ -52,6 +52,7 @@ export function paths(r: Remote) {
     plugins: join(base, `${slug}.plugins`),
     user: join(base, `${slug}.user`),
     settings: join(base, `${slug}.settings.json`),
+    status: join(base, `${slug}.status.json`),
   };
 }
 
@@ -171,7 +172,7 @@ async function prepareHost(r: Remote): Promise<{ home: string; server: string; c
  * servers, including those of installed plugins, are rewritten to run on the remote host.
  */
 export async function syncContext(r: Remote) {
-  const { mirror, mcpConfig, plugins, user, settings } = paths(r);
+  const { mirror, mcpConfig, plugins, user, settings, status } = paths(r);
   const warnings = [await pull(r, CONTEXT, mirror)];
   for (const f of ["settings.json", "settings.local.json"]) rewriteHooks(r, join(mirror, ".claude", f));
 
@@ -192,10 +193,11 @@ export async function syncContext(r: Remote) {
     userDir = user;
   }
   // Flag settings outrank project settings, so they carry the full merge in Claude Code's own order.
+  const localUser = readJson(join(configDir(), "settings.json"));
   const enabledPlugins = Object.assign(
     {},
     ...[
-      readJson(join(configDir(), "settings.json")),
+      localUser,
       remoteUser,
       readJson(join(mirror, ".claude", "settings.json")),
       readJson(join(mirror, ".claude", "settings.local.json")),
@@ -203,7 +205,14 @@ export async function syncContext(r: Remote) {
   ) as Record<string, boolean>;
   writeFileSync(
     settings,
-    JSON.stringify({ enabledPlugins, ...(remoteUser.hooks ? { hooks: remoteUser.hooks } : {}) }, null, 2),
+    JSON.stringify(
+      {
+        enabledPlugins,
+        ...(remoteUser.hooks ? { hooks: remoteUser.hooks } : {}),
+      },
+      null,
+      2,
+    ),
   );
   // MCP servers in Claude Code's order: local scope over the project's .mcp.json over user scope.
   // A stdio server from ~/.claude.json starts by name, so its command and env stay on the remote host.
@@ -260,6 +269,7 @@ export async function syncContext(r: Remote) {
     mirror,
     mcpConfig,
     settings,
+    status,
     home,
     userDir,
     warnings: warnings.filter(Boolean).join("\n"),

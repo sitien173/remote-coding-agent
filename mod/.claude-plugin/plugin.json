@@ -1,0 +1,9 @@
+{
+  "name": "remote-status",
+  "version": "0.1.0",
+  "description": "Shows the remote host, path, git branch, worktree and tmux windows of a claude-remote session above the prompt",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "claude-remote"
+  }
+}

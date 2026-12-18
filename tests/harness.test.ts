@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { watchStatus } from "../src/status.ts";
 import { syncContext } from "../src/sync.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
@@ -327,4 +328,42 @@ test("syncContext brings the remote user's skills, CLAUDE.md, plugins and hooks"
     encoding: "utf8",
   }).stdout.trim();
   assert.equal((await syncContext({ host: "fake", root: homeRoot })).userDir, undefined);
+});
+
+test("the status watcher reports the remote branch, changes and worktree", async () => {
+  const repo = fwd(mkdtempSync(join(tmpdir(), "crh-status-")));
+  const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "trunk");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
+  writeFileSync(join(repo, "a.txt"), "x");
+  const worktree = fwd(join(repo, "..", `${repo.split("/").at(-1)}-wt`));
+  git("worktree", "add", "-q", "-b", "side", worktree);
+
+  const file = join(env.CLAUDE_REMOTE_HOME, "status-test.json");
+  const status = () => JSON.parse(readFileSync(file, "utf8"));
+  const watch = async (root: string, done: (s: Record<string, unknown>) => boolean) => {
+    const child = watchStatus("fake", root, "", file);
+    for (let i = 0; i < 100 && !done(status()); i++) await new Promise((r) => setTimeout(r, 100));
+    child.kill();
+    // The loop behind the fake ssh holds the pipe open; closing our end ends it at its next write.
+    child.stdout?.destroy();
+  };
+  await watch(repo, (s) => s.branch !== undefined);
+  assert.deepEqual(
+    { ...status(), offline: undefined },
+    {
+      host: "fake",
+      path: repo,
+      tmuxSession: repo.split("/").at(-1),
+      branch: "trunk",
+      dirty: 1,
+      ahead: 0,
+      behind: 0,
+      worktree: "",
+      tmux: "",
+      offline: undefined,
+    },
+  );
+  await watch(worktree, (s) => s.branch === "side");
+  assert.equal(status().worktree, worktree.split("/").at(-1));
 });

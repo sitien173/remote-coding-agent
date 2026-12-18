@@ -2,8 +2,9 @@
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { posix } from "node:path";
+import { posix, resolve } from "node:path";
 import { q, run, sshArgv } from "./remote.ts";
+import { watchStatus } from "./status.ts";
 import { syncContext } from "./sync.ts";
 
 const USAGE = `Usage:
@@ -12,6 +13,9 @@ const USAGE = `Usage:
 
 ssh-host is a Host from ~/.ssh/config. It defaults to $CLAUDE_REMOTE_HOST.
 remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
+
+/** The remote-status mod: the remote branch, worktree and tmux windows above the prompt. */
+const STATUS_MOD = resolve(import.meta.dirname, "../mod");
 
 /** Local tools that would touch the local disk or shell. The remote MCP tools replace them. */
 const LOCAL_TOOLS = ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"];
@@ -121,7 +125,7 @@ if (!host || host.startsWith("-")) {
 
 try {
   const root = await resolveRoot(host, dir);
-  const { mirror, mcpConfig, settings, home, userDir, warnings, pluginDirs, forwards } = await syncContext({
+  const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = await syncContext({
     host,
     root,
   });
@@ -137,10 +141,10 @@ try {
     ...["--settings", settings],
     ...(userDir ? ["--add-dir", userDir] : []),
     ...["--append-system-prompt", prompt(host, root, mirror, home, userDir)],
-    ...pluginDirs.flatMap((d) => ["--plugin-dir", d]),
+    ...[STATUS_MOD, ...pluginDirs].flatMap((d) => ["--plugin-dir", d]),
     ...extra,
   ];
-  const tunnels = forwards.map((port) => forward(host, port));
+  const tunnels = [...forwards.map((port) => forward(host, port)), watchStatus(host, root, home, status)];
   await Promise.all(forwards.map((port) => waitForPort(port)));
   const claude = spawn(process.env.CLAUDE_REMOTE_CLAUDE ?? "claude", args, {
     cwd: mirror,

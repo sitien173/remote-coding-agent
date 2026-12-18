@@ -40,6 +40,16 @@ The remote user's level is mirrored too, unless the session is in the remote hom
 
 Searching uses `rg`, `grep` or `find` through `bash`, or `search_files`.
 
+## Status row
+
+Above the prompt, the `remote-status` mod in `mod/` shows the remote host and path, the git branch with commits ahead and behind and the number of changed files, the linked worktree when the project is in one, and the windows of the project's tmux session:
+
+```
+⇄ ngosi:~/projects/refract  ⎇ main ↑1  ●2  worktree fix-ui  tmux refract: zsh,server
+```
+
+`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.claude-remote/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
+
 ## Requirements
 
 - **Client:** Node.js 22.18 or later, an OpenSSH `ssh` client, `tar`, and Claude Code with `claude` on `PATH`.
