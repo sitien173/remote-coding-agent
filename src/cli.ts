@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { homedir } from "node:os";
+import { posix } from "node:path";
 import { q, run, sshArgv } from "./remote.ts";
 import { syncContext } from "./sync.ts";
 
@@ -15,15 +16,56 @@ remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
 /** Local tools that would touch the local disk or shell. The remote MCP tools replace them. */
 const LOCAL_TOOLS = ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"];
 
-const prompt = (host: string, root: string, mirror: string, home: string, userDir?: string) => `# Remote harness
-The project lives on SSH host ${host} at ${root}. The local directory ${mirror} only mirrors its Claude context: CLAUDE.md, AGENTS.md and .claude/.
-Local file and shell tools are disabled. Use the mcp__fs__* tools for file operations and mcp__remote__bash for shell commands; both run on ${host}, and bash starts in ${root}.
-A path under ${mirror}, such as a skill script, is the same relative path under ${root}.
-After CLAUDE.md, AGENTS.md, .claude/ or .mcp.json changes on the remote host, call mcp__claude-remote__sync_context.${
-  userDir
-    ? `\nThe remote user's skills, CLAUDE.md and rules from ${home}/.claude are mirrored in ${userDir}/.claude. A path there is the same relative path under ${home}.`
-    : ""
-}`;
+/** The system prompt that tells Claude how to work on the remote project. */
+function prompt(host: string, root: string, mirror: string, home: string, userDir?: string): string {
+  const s = posix.basename(root) || "work";
+  const userEnv = process.env.CLAUDE_REMOTE_ENV;
+  return `# Remote harness
+
+This session works on a project on another machine. The local machine only holds Claude Code, the Claude login and the SSH keys.
+
+## Where work happens
+
+- The project lives on SSH host ${host} at ${root}.
+- Local Bash, PowerShell, Read, Edit, Write, Glob, Grep and NotebookEdit are disabled. Use the mcp__fs__* tools for file work and mcp__remote__bash for shell commands. Both run on ${host}.
+- mcp__fs__* is the filesystem MCP server on ${host}. It allows ${root}, ${home || "the remote home"} and /tmp. Use absolute paths. mcp__fs__read_media_file shows remote images.
+- The local working directory ${mirror} only mirrors the project's CLAUDE.md, AGENTS.md and .claude/. Do not edit it; the next sync overwrites it.
+- A path under ${mirror}, such as a skill script, is the same relative path under ${root}.${
+    userDir
+      ? `\n- The remote user's skills, CLAUDE.md and rules from ${home}/.claude are mirrored in ${userDir}/.claude. A path there is the same relative path under ${home}.`
+      : ""
+  }
+
+## Remote shell
+
+- Each mcp__remote__bash call is a fresh bash shell in ${root}. cd and exported variables do not persist. Chain commands with && or use absolute paths.${
+    userEnv
+      ? `\n- Its environment comes from the user's shell startup files (\`${userEnv}\`), loaded once at session start. It holds API keys and tokens. Never print the whole environment (env, printenv, set, export -p) or the value of a secret variable; check whether one is set with [ -n "$NAME" ].`
+      : ""
+  }
+- Search with rg through mcp__remote__bash, or with mcp__fs__search_files.
+- Put scratch files in /tmp on ${host}.
+- The default and maximum timeout is 60 minutes. A timeout or cancel stops the command and everything it started.
+
+## Long jobs and dev servers
+
+Run dev servers, watchers and jobs that may take longer than 60 minutes in a tmux window on ${host}, not in the foreground of mcp__remote__bash. The window outlives the call, the Claude session and SSH drops, and the user can watch it with \`ssh ${host} -t tmux attach -t ${s}\`. If tmux is missing, use \`nohup <command> > /tmp/<name>.log 2>&1 &\` and read the log.
+
+- Use ${s} as the session name and give each window a short, unique name, for example server.
+- Start a window. -e "PATH=$PATH" is required, because the tmux server may not have the login PATH. The trailing part keeps the window open with the exit code after the command ends:
+  \`\`\`bash
+  S=${s}; tmux has-session -t $S 2>/dev/null || tmux new-session -d -s $S -c "$PWD"
+  tmux new-window -d -t $S -n server -c "$PWD" -e "PATH=$PATH" 'npm run dev; echo "[exit $?]"; exec bash'
+  \`\`\`
+- Read the output: tmux capture-pane -p -t ${s}:server -S -200. Use -S - for the whole history, which keeps the last 2000 lines. For longer output, also tee the command into /tmp/${s}-<window>.log.
+- Stop it: tmux send-keys -t ${s}:server C-c, then tmux kill-window -t ${s}:server when done.
+- List windows with tmux list-windows -t ${s}. Only stop or kill windows you started; the user may run their own tmux sessions there.
+
+## Context changes
+
+- After CLAUDE.md, AGENTS.md, .claude/ or .mcp.json change on ${host}, call mcp__claude-remote__sync_context. Then ask the user to run /reload-skills, or /reload-plugins for hooks and agents. Changes to .mcp.json or ~/.claude.json MCP servers need a new session.
+- Project hooks and stdio MCP servers run on ${host}.`;
+}
 
 async function resolveRoot(host: string, dir = "~"): Promise<string> {
   const expr = dir === "~" ? '"$HOME"' : dir.startsWith("~/") ? `"$HOME"/${q(dir.slice(2))}` : q(dir);
