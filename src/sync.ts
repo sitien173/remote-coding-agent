@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
-import { configDir, localPort, remotePlugins } from "./plugins.ts";
+import { configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
 import { login, q, type Remote, run, sshArgv, sshStdio } from "./remote.ts";
 
 /**
@@ -37,7 +37,7 @@ const MCP_ENTRY = resolve(import.meta.dirname, "mcp.ts");
 const REMOTE_SERVER = resolve(import.meta.dirname, "remote-server.mjs");
 /**
  * Plugins that clash with the harness: filetree draws the local folder, which here is only the context mirror, beside
- * the remote-status mod's Remote files pane.
+ * the remote-status mod's Remote files pane. Plugins with language servers are off too (see syncContext).
  */
 const CONFLICTING_PLUGINS = ["filetree@claude-code-filetree"];
 /** File tools: the official filesystem MCP server, run on the remote host over one SSH session. */
@@ -180,12 +180,26 @@ export async function syncContext(r: Remote) {
     readJson(join(mirror, ".claude", "settings.local.json")),
   ];
   const outputStyle = layers.findLast((s) => typeof s.outputStyle === "string")?.outputStyle;
+  const installed = installedPlugins();
+  // Language servers would run on the client against the mirror, which holds no code.
+  const lsp = Object.keys(installed).filter((key) => hasLsp(installed[key]));
   const enabledPlugins = Object.assign(
     {},
     ...layers.map((s) => s.enabledPlugins ?? {}),
     // Off in remote sessions, whatever the settings say.
-    Object.fromEntries(CONFLICTING_PLUGINS.map((p) => [p, false])),
+    Object.fromEntries([...CONFLICTING_PLUGINS, ...lsp].map((p) => [p, false])),
   ) as Record<string, boolean>;
+  // Plugins load from the client's installs only: one the remote settings turn on that is not installed here is missing.
+  const remoteOn = Object.assign({}, ...layers.slice(1).map((s) => s.enabledPlugins ?? {})) as Record<string, boolean>;
+  // Built-in plugins ship inside Claude Code and are never in the installs file.
+  const missing = Object.keys(remoteOn).filter(
+    (key) => enabledPlugins[key] === true && !installed[key] && !key.endsWith("@builtin"),
+  );
+  const notices = missing.length
+    ? [
+        `plugins enabled on ${r.host} but not installed on this machine, so they do not load: ${missing.join(", ")}. Install one with: claude plugin install <plugin>@<marketplace> (add its marketplace first with /plugin marketplace add).`,
+      ]
+    : [];
   writeFileSync(
     settings,
     JSON.stringify(
@@ -260,6 +274,7 @@ export async function syncContext(r: Remote) {
     instructionsDir: instructions,
     instructions: claudeJson.instructions ?? "",
     warnings: warnings.filter(Boolean).join("\n"),
+    notices,
     pluginDirs: plugin.pluginDirs,
     forwards: [...new Set([...forwards, ...plugin.forwards])],
   };

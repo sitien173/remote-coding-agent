@@ -133,6 +133,7 @@ try {
   });
   const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = synced;
   if (warnings) console.error(`claude-remote: sync skipped some files:\n${warnings}`);
+  for (const notice of synced.notices) console.error(`claude-remote: ${notice}`);
   if (syncOnly) {
     console.log(`Synced ${host}:${root} into ${mirror}`);
     process.exit(0);

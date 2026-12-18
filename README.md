@@ -16,6 +16,8 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
    - User-scope and local-scope MCP servers from the remote `~/.claude.json` load too, with Claude Code's precedence: local over the project's `.mcp.json` over user. A stdio server starts by name through `remote-server.mjs` on the remote host, which reads its command and env there and expands `${VAR}` with the remote environment, so neither reaches the client. HTTP and SSE servers keep their URL and headers; a `localhost` URL gets an SSH tunnel.
    - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. Servers that run the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` stay local.
    - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session.
+   - Plugins come from the client's user-scope installs only; the remote host's installed plugins and marketplaces are not read. A plugin that the remote settings enable but the client has not installed does not load, and `claude-remote` names it at launch so you can install it with `claude plugin install`.
+   - Plugins with language servers (`lspServers` in `plugin.json`, or a `.lsp.json`) and `filetree` are turned off: they would run on the client against the mirror, which holds no code.
 4. Starts `claude` in the mirror with:
    - a local stdio MCP server named `remote`, whose tools run over SSH;
    - the local `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Glob`, `Grep` and `NotebookEdit` tools disabled;
@@ -166,7 +168,8 @@ With `CLAUDE_REMOTE_ENV`, every command Claude runs inherits what your shell sta
 - `bash` uses the environment from session start. Changes to `~/.profile`, `~/.zshrc` or nvm take effect after `/mcp` reconnects `remote`, or in a new session.
 - If the SSH connection drops, the `remote` and `fs` servers fail. Reconnect them with `/mcp`.
 - `CLAUDE.md` files in subdirectories load only through `/remote-context <dir>`, not when Claude works in that directory.
-- Plugins installed from marketplaces live on the client, so their hooks run on the client. A Windows client needs the tools those hooks call, such as `python3`.
+- Plugins installed from marketplaces live on the client, so their hooks and mods run on the client. A Windows client needs the tools those hooks call, such as `python3`.
+- No code intelligence from LSP plugins: they are off in remote sessions.
 - The mirror is read-only by convention. Local edits to it are lost on the next sync.
 - In Git Bash on Windows, an absolute remote path such as `/srv/app` is converted to a Windows path before Node sees it. Use `~/...`, run from PowerShell or cmd, or set `MSYS_NO_PATHCONV=1`. A `~/...` path that the local shell expanded is mapped back to the remote home.
 

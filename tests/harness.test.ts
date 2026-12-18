@@ -265,17 +265,29 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
       ".mcp.json": { mcpServers: { own: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.js"] } } },
     }),
     "off@m": plugin("off", { ".mcp.json": { mcpServers: { x: { command: "echo" } } } }),
+    "ts-lsp@m": plugin("ts-lsp", {
+      ".claude-plugin/plugin.json": { name: "ts-lsp", lspServers: { ts: { command: "typescript-language-server" } } },
+    }),
   };
   writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
-  const user = { enabledPlugins: { "remote-one@m": true, "off@m": false, "web@m": false } };
+  const user = { enabledPlugins: { "remote-one@m": true, "off@m": false, "web@m": false, "ts-lsp@m": true } };
   writeFileSync(join(config, "settings.json"), JSON.stringify(user));
 
   const project = fwd(mkdtempSync(join(tmpdir(), "crh-plugins-")));
   mkdirSync(join(project, ".claude"));
-  const projectSettings = { enabledPlugins: { "web@m": true, "local@m": true } };
+  const projectSettings = {
+    enabledPlugins: { "web@m": true, "local@m": true, "ghost@m": true, "gone@m": false, "core@builtin": true },
+  };
   writeFileSync(join(project, ".claude/settings.json"), JSON.stringify(projectSettings));
-  const { pluginDirs, forwards, settings } = await syncContext({ host: "fake", root: project });
-  assert.equal(JSON.parse(readFileSync(settings, "utf8")).enabledPlugins["filetree@claude-code-filetree"], false);
+  const { pluginDirs, forwards, settings, notices } = await syncContext({ host: "fake", root: project });
+  const flagged = JSON.parse(readFileSync(settings, "utf8")).enabledPlugins;
+  assert.equal(flagged["filetree@claude-code-filetree"], false);
+  // Language servers would read the mirror, so LSP plugins are off.
+  assert.equal(flagged["ts-lsp@m"], false);
+  // Enabled remotely but installed only there: reported, not loaded.
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /ghost@m/);
+  assert.doesNotMatch(notices[0], /gone@m|web@m|local@m|core@builtin/);
   assert.deepEqual(forwards, [8765]);
   assert.equal(pluginDirs.length, 1);
   const copy = pluginDirs[0];

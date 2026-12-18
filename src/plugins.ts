@@ -43,6 +43,28 @@ function mcpDeclaration(root: string): { file: string; json: Json; servers: Reco
   return { file, json, servers: (json.mcpServers ?? json) as Record<string, Server> };
 }
 
+/** The client's user-scope plugin installs, by plugin@marketplace key: the ones a session in the mirror loads. */
+export function installedPlugins(): Record<string, string> {
+  const installed = (readJson(join(configDir(), "plugins", "installed_plugins.json"))?.plugins ?? {}) as Record<
+    string,
+    { scope?: string; installPath?: string }[]
+  >;
+  const roots: Record<string, string> = {};
+  for (const [key, installs] of Object.entries(installed)) {
+    const root = installs.find((i) => i.scope === "user")?.installPath;
+    if (root && existsSync(root)) roots[key] = root;
+  }
+  return roots;
+}
+
+/** Whether a plugin runs language servers: lspServers in its manifest, or a .lsp.json at its root. */
+export function hasLsp(root: string): boolean {
+  return (
+    readJson(join(root, ".claude-plugin", "plugin.json"))?.lspServers !== undefined ||
+    existsSync(join(root, ".lsp.json"))
+  );
+}
+
 /**
  * Makes installed plugins' MCP servers reach the remote host. A plugin with stdio servers gets a copy in outDir
  * whose servers start over ssh; Claude Code loads it with --plugin-dir in place of the installed one.
@@ -53,18 +75,12 @@ export function remotePlugins(
   outDir: string,
   enabled: Record<string, boolean>,
 ): { pluginDirs: string[]; forwards: number[] } {
-  const config = configDir();
-  const installed = (readJson(join(config, "plugins", "installed_plugins.json"))?.plugins ?? {}) as Record<
-    string,
-    { scope?: string; installPath?: string }[]
-  >;
   rmSync(outDir, { recursive: true, force: true });
   const pluginDirs: string[] = [];
   const forwards = new Set<number>();
 
-  for (const [key, installs] of Object.entries(installed)) {
-    const root = installs.find((i) => i.scope === "user")?.installPath;
-    if (!root || enabled[key] !== true || !existsSync(root)) continue;
+  for (const [key, root] of Object.entries(installedPlugins())) {
+    if (enabled[key] !== true) continue;
     const decl = mcpDeclaration(root);
     if (!decl) continue;
     let rewritten = false;
