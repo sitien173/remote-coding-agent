@@ -18,6 +18,8 @@ export interface RemoteStatus {
   worktree?: string;
   /** Windows of the tmux session, comma separated. */
   tmux?: string;
+  /** A checksum of the instruction files; a change means the session's snapshot of them is stale. */
+  ctx?: string;
   /** The SSH connection that keeps this current has ended. */
   offline?: boolean;
 }
@@ -40,7 +42,8 @@ const LOOP = `while :; do
     fi
   fi
   tw=$(tmux list-windows -t "=$1" -F '#W' 2>/dev/null | paste -sd, -)
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$b" "$d" "$behind" "$ahead" "$wt" "$tw" || exit
+  ctx=$({ cat CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md AGENTS.md .claude/AGENTS.md "$HOME/.claude/CLAUDE.md"; find .claude/rules "$HOME/.claude/rules" -name '*.md' -type f -exec cat {} +; } 2>/dev/null | cksum | cut -d' ' -f1)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$b" "$d" "$behind" "$ahead" "$wt" "$tw" "$ctx" || exit
   sleep 5
 done`;
 
@@ -71,9 +74,20 @@ export function watchStatus(host: string, root: string, home: string, file: stri
     const line = lines.at(-1);
     if (line === undefined || line === last) return;
     last = line;
-    const [branch, dirty, behind, ahead, worktree, tmux] = line.split("\t");
+    const [branch, dirty, behind, ahead, worktree, tmux, ctx] = line.split("\t");
     const { host: h, path: p, tmuxSession: s } = status;
-    save({ host: h, path: p, tmuxSession: s, branch, dirty: +dirty, ahead: +ahead, behind: +behind, worktree, tmux });
+    save({
+      host: h,
+      path: p,
+      tmuxSession: s,
+      branch,
+      dirty: +dirty,
+      ahead: +ahead,
+      behind: +behind,
+      worktree,
+      tmux,
+      ctx,
+    });
   });
   child.on("error", () => {});
   child.on("exit", () => save({ ...status, offline: true }));

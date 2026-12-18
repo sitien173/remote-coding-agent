@@ -61,7 +61,16 @@ function remoteSession(on: any, listing = LISTING) {
   on("clock.every", () => ({ value: undefined }));
   on("command.register", () => ({ value: { command: "files" } }));
   on("ui.open", () => ({ value: { isPlaced: true } }));
-  on("tool.call", (_: unknown, e: { tool: string }) => {
+  on("tool.call", (_: unknown, e: { tool: string; dirs?: string[] }) => {
+    if (e.tool === "mcp__remote__context") {
+      const files = [{ label: "CLAUDE.md", path: "/srv/app/CLAUDE.md", kind: "project" }];
+      let markdown = "Use pnpm.";
+      for (const dir of e.dirs ?? []) {
+        files.push({ label: `${dir}/CLAUDE.md`, path: `/srv/app/${dir}/CLAUDE.md`, kind: "project" });
+        markdown += "\nsub rules";
+      }
+      return { result: { content: [{ type: "text", text: JSON.stringify({ files, markdown }) }] } };
+    }
     expect(e.tool).toBe("mcp__remote__bash");
     return { result: { content: [{ type: "text", text: listing }] } };
   });
@@ -114,5 +123,37 @@ test("outside a claude-remote session the row stays away", async ($, on) => {
   await $.session.start({ cwd: "/plain", surface: "terminal", isInteractive: true });
   const ui = await $.ui.mount({ ...ABOVE, surface: "terminal" });
   expect((await ui.find({ type: "Text" }))?.text).toBe("engine");
+  await ui.unmount();
+});
+
+test("/remote-context rewrites the CLAUDE.md snapshot, and off empties it", async ($, on) => {
+  remoteSession(on);
+  const written: { path: string; text: string }[] = [];
+  on("fs.write", (_: unknown, e: { path: string; text: string }) => {
+    written.push({ path: e.path, text: e.text });
+    return { value: undefined };
+  });
+  await $.session.start({ cwd: "/mirror/x", surface: "terminal", isInteractive: true });
+  const run = (args: string) =>
+    $.command.run({
+      command: "remote-context",
+      args,
+      origin: { kind: "composer" },
+      presentation: { isFullscreen: false, columns: 100 },
+    });
+
+  const loaded = await run("");
+  expect(loaded.text).toBe("Saved 1 instruction file to the snapshot: CLAUDE.md. Claude reads them after /compact or /clear.");
+  expect(written.at(-1)?.path).toMatch(/[\\/]mirror[\\/]x\.instructions[\\/]CLAUDE\.md$/);
+  expect(written.at(-1)?.text).toBe("Use pnpm.");
+
+  const sub = await run("server/");
+  expect(sub.text).toContain("server/CLAUDE.md");
+  expect(written.at(-1)?.text).toBe("Use pnpm.\nsub rules");
+
+  await run("off");
+  expect(written.at(-1)?.text).toBe("");
+  const ui = await $.ui.mount({ ...ABOVE, surface: "terminal" });
+  expect((await ui.find({ type: "Text", text: /context/ }))?.text).toBe("context off");
   await ui.unmount();
 });

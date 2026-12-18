@@ -9,7 +9,7 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
 `claude-remote [host] [dir]` does four things:
 
 1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$CLAUDE_REMOTE_HOST`.
-2. Copies the project's Claude context into a local mirror under `~/.claude-remote/`: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, and from `.claude/` only `CLAUDE.md`, `AGENTS.md`, `rules`, `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Claude Code reads `AGENTS.md` itself when no `CLAUDE.md` exists.
+2. Copies the project's Claude context into a local mirror under `~/.claude-remote/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
 3. Rewrites the mirrored context so it acts on the remote machine:
    - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
    - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
@@ -26,9 +26,10 @@ Claude Code then loads skills, agents, commands, hooks, plugins and MCP servers 
 
 The remote user's level is mirrored too, unless the session is in the remote home directory, where the project mirror already holds it:
 
-- `~/.claude/skills`, `~/.claude/CLAUDE.md` and `~/.claude/rules` go to a second mirror that Claude Code loads with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`.
-- `enabledPlugins` and hooks from the remote `~/.claude/settings.json` go to a generated `--settings` file. Hooks run on the remote host. `enabledPlugins` is merged in Claude Code's order: client user, remote user, project, project local.
-- An `@import` that the mirror cannot resolve, such as `@/home/me/.agents/AGENTS.md`, is replaced by the file's content from the remote host, five levels deep. Claude Code does not expand imports in an `--add-dir` CLAUDE.md.
+- `~/.claude/skills`, `agents`, `commands` and `hooks` go to a second mirror that Claude Code loads with `--add-dir`. Hook scripts are there for reference; hooks run on the remote host.
+- `~/.claude/output-styles` go into the project mirror, because Claude Code does not load output styles from an `--add-dir` directory. A project style of the same name wins.
+- Where the project and the user mirror both have a skill, agent or command of the same name, the project's keeps the plain name and the user's stays listed too, prefixed with the user mirror's folder name.
+- `enabledPlugins`, `outputStyle` and hooks from the remote `~/.claude/settings.json` go to a generated `--settings` file. Hooks run on the remote host. `enabledPlugins` and `outputStyle` are merged in Claude Code's order: client user, remote user, project, project local.
 
 ### Remote tools
 
@@ -36,7 +37,8 @@ The remote user's level is mirrored too, unless the session is in the remote hom
 | --- | --- | --- |
 | `fs` | The official [filesystem MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) `@modelcontextprotocol/server-filesystem@2.4.3`: `read_text_file`, `read_media_file`, `read_multiple_files`, `write_file`, `edit_file`, `list_directory`, `directory_tree`, `search_files`, `move_file`, `get_file_info` and more | On the remote host over one SSH session for the whole Claude session, so a call costs no SSH handshake. Allowed directories: the project, the remote home and `/tmp`. Uses a global `mcp-server-filesystem` when installed, otherwise `npx`. |
 | `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `CLAUDE_REMOTE_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/claude-remote/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
-| `claude-remote` | `sync_context`: copies the remote context into the mirror again. | Locally, because it writes the local mirror. |
+| `remote` | `context`: reads the remote instruction files as Claude Code would load them, without changing the snapshot. | In the same server as `bash`. |
+| `claude-remote` | `sync_context`: copies the remote `.claude/` context and `.mcp.json` into the mirror again. | Locally, because it writes the local mirror. |
 
 Searching uses `rg`, `grep` or `find` through `bash`, or `search_files`.
 
@@ -49,6 +51,56 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 ```
 
 `claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.claude-remote/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
+
+## Remote instructions
+
+At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.claude-remote/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`.
+
+```text
+Launch   claude-remote <host> <dir>
+ cli.ts ──► syncContext
+             ├─ pull: .claude/ skills, agents, commands, hooks,
+             │        settings, .mcp.json          (SSH, tar → mirror)
+             └─ prepareHost                         (one SSH round trip)
+                  node server-<hash>.mjs list-mcp <root>
+                  └─► MCP servers + instructions markdown
+ cli.ts ──► write <mirror>.instructions/CLAUDE.md
+        ──► spawn claude --add-dir <that dir>
+                         CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
+ Claude Code ──► reads the snapshot at the first message (once)
+
+Refresh  /remote-context [dir|off|on]
+ mod ──► mcp__remote__context              (open SSH session, ~40 ms)
+     ──► $.fs.write <mirror>.instructions/CLAUDE.md
+ Claude Code ──► re-reads it at /compact or /clear (not before)
+
+Hint     every 5 s the status watcher checksums the remote files
+ ──► <mirror>.status.json ──► the mod compares it with the snapshot
+ ──► context ● changed: /remote-context
+```
+
+The snapshot holds the files in this order:
+
+1. The remote user's `~/.claude/CLAUDE.md`.
+2. The remote user's `~/.claude/rules/**/*.md`, sorted.
+3. The project's `CLAUDE.md` and `.claude/CLAUDE.md`; only when neither exists, `AGENTS.md`, or else `.claude/AGENTS.md`.
+4. The project's `CLAUDE.local.md`.
+5. The project's `.claude/rules/**/*.md`, sorted.
+6. With `/remote-context <dir>`: for each directory from the root down to `<dir>`, its `CLAUDE.md` (or `AGENTS.md` when it has none), then `CLAUDE.local.md`.
+
+A file reached twice, such as through a symlink, appears once. `@imports` are inlined on the remote host, five levels deep, outside code fences, with `~/` meaning the remote home. A `<dir>` outside the project is ignored. In Claude Code the snapshot is one instruction file beside any local ones, such as managed policy files.
+
+The snapshot changes only when you ask:
+
+| Command | Effect |
+| --- | --- |
+| `/remote-context` | Reads the remote files again and rewrites the snapshot. |
+| `/remote-context <dir>` | Adds the `CLAUDE.md` files of a subdirectory and the directories above it. |
+| `/remote-context off` | Empties the snapshot. `/remote-context on` reloads it. |
+
+Claude Code reads the snapshot once per conversation, so a rewrite applies at the next `/compact` or `/clear`, or in a new session. When the remote files change after the snapshot, the status row shows `context ● changed: /remote-context`.
+
+Why a file and not a prompt hook: Claude Code's built-in security plugin skips a user mod's `prompt.compose` and `prompt.context` hooks, so a mod cannot add instructions to the prompt itself. Instruction files are the supported route.
 
 ## Remote files pane
 
@@ -84,7 +136,7 @@ Arguments after `--` go to `claude` unchanged. With `CLAUDE_REMOTE_HOST` set, th
 
 ### Reloading context
 
-When `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.mcp.json` change on the remote machine:
+When `.claude/` or `.mcp.json` change on the remote machine (for instruction files, see [Remote instructions](#remote-instructions)):
 
 1. Ask Claude to call `mcp__claude-remote__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
 2. Run `/reload-skills` for skills, or `/reload-plugins` for hooks, agents and plugins.
@@ -113,10 +165,22 @@ With `CLAUDE_REMOTE_ENV`, every command Claude runs inherits what your shell sta
 - `bash` does not keep `cd` or exported variables between calls.
 - `bash` uses the environment from session start. Changes to `~/.profile`, `~/.zshrc` or nvm take effect after `/mcp` reconnects `remote`, or in a new session.
 - If the SSH connection drops, the `remote` and `fs` servers fail. Reconnect them with `/mcp`.
-- Only the project root `CLAUDE.md` is loaded. `CLAUDE.md` files in subdirectories are not.
+- `CLAUDE.md` files in subdirectories load only through `/remote-context <dir>`, not when Claude works in that directory.
 - Plugins installed from marketplaces live on the client, so their hooks run on the client. A Windows client needs the tools those hooks call, such as `python3`.
 - The mirror is read-only by convention. Local edits to it are lost on the next sync.
 - In Git Bash on Windows, an absolute remote path such as `/srv/app` is converted to a Windows path before Node sees it. Use `~/...`, run from PowerShell or cmd, or set `MSYS_NO_PATHCONV=1`. A `~/...` path that the local shell expanded is mapped back to the remote home.
+
+## Live demo
+
+`demo/project` is a small project in which every Claude Code part that claude-remote handles carries a codeword: CLAUDE.md with an `@import`, rules, `CLAUDE.local.md`, AGENTS.md at the root (must not load) and in a subdirectory, a subdirectory CLAUDE.md, a skill with a script, an agent, a command, an output style, hooks in `settings.json` and `settings.local.json`, and a stdio MCP server in `.mcp.json`. `demo/setup.sh` puts it on a host as a git repository with a changed file, an untracked file, a linked worktree and a tmux session, so the status row and the files pane have something to show:
+
+```bash
+pnpm demo ngosi                                   # or: bash demo/setup.sh ngosi [dir under the remote home]
+claude-remote ngosi ~/projects/claude-remote-demo
+pnpm demo --reset ngosi                           # removes the project, its -wt worktree and its tmux session
+```
+
+`demo/project/DEMO.md` lists each part, how to test it and the expected answer. Working on this repository with Claude Code loads the demo's codeword files too when Claude reads files under `demo/project`; that is harmless.
 
 ## Development
 

@@ -15,7 +15,8 @@
     "check": "tsc --noEmit",
     "lint": "biome check .",
     "test": "node --test \"tests/**/*.test.ts\"",
-    "verify": "pnpm run check && pnpm run lint && pnpm run test"
+    "verify": "pnpm run check && pnpm run lint && pnpm run test",
+    "demo": "bash demo/setup.sh"
   },
   "dependencies": {
     "claude-remote": "link:"

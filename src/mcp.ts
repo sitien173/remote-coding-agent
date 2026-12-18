@@ -15,7 +15,7 @@ serve(
   {
     sync_context: {
       description:
-        "Copy the remote project's CLAUDE.md, AGENTS.md, .claude/ and .mcp.json into the local context mirror again. Call it after they change on the remote host.",
+        "Copy the remote project's .claude/ skills, agents, commands, hooks and settings, and its .mcp.json, into the local context mirror again. Call it after they change on the remote host. Instruction files (CLAUDE.md, AGENTS.md, rules) are not synced: the user refreshes them with /remote-context.",
       inputSchema: { type: "object", properties: {} },
       run: async () => {
         const { mirror, warnings } = await syncContext(r);

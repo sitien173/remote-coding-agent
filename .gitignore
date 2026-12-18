@@ -32,3 +32,7 @@ scratch/
 *.local.json
 *.local.yaml
 *.local.yml
+
+# The demo project's Claude files belong to the repo
+!demo/project/.claude/
+!demo/project/.claude/settings.local.json

@@ -1,20 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { configDir, localPort, remotePlugins } from "./plugins.ts";
 import { login, q, type Remote, run, sshArgv, sshStdio } from "./remote.ts";
 
-/** Project files and directories Claude Code reads its context from. Everything else in .claude stays remote. */
+/**
+ * Project files and directories Claude Code reads from disk. Instruction files (CLAUDE.md, AGENTS.md, rules) are not
+ * here: they go into the CLAUDE.md snapshot that only /remote-context rewrites.
+ */
 const CONTEXT = [
-  "CLAUDE.md",
-  "CLAUDE.local.md",
-  "AGENTS.md",
   ".mcp.json",
-  ".claude/CLAUDE.md",
-  ".claude/AGENTS.md",
-  ".claude/rules",
   ".claude/settings.json",
   ".claude/settings.local.json",
   ".claude/skills",
@@ -23,8 +20,18 @@ const CONTEXT = [
   ".claude/output-styles",
   ".claude/hooks",
 ];
-/** User-level files from the remote ~/.claude that shape a session. Hook scripts stay remote, where hooks run. */
-const USER_CONTEXT = [".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/settings.json"];
+/**
+ * User-level files from the remote ~/.claude. Hook scripts are copied for reference only: hooks run on the remote host.
+ * output-styles move into the project mirror, since Claude Code does not read them from an --add-dir directory.
+ */
+const USER_CONTEXT = [
+  ".claude/skills",
+  ".claude/agents",
+  ".claude/commands",
+  ".claude/output-styles",
+  ".claude/hooks",
+  ".claude/settings.json",
+];
 const MCP_ENTRY = resolve(import.meta.dirname, "mcp.ts");
 /** The bash MCP server, copied to the remote host and started there over one SSH session. */
 const REMOTE_SERVER = resolve(import.meta.dirname, "remote-server.mjs");
@@ -58,6 +65,8 @@ export function paths(r: Remote) {
     user: join(base, `${slug}.user`),
     settings: join(base, `${slug}.settings.json`),
     status: join(base, `${slug}.status.json`),
+    /** Holds the CLAUDE.md snapshot of the remote instruction files; /remote-context rewrites it. */
+    instructions: join(base, `${slug}.instructions`),
   };
 }
 
@@ -86,43 +95,6 @@ async function pull(r: Remote, files: string[], dest: string): Promise<string> {
   return res.code ? res.stderr.toString("utf8").trim() : "";
 }
 
-/** Instruction files whose @imports Claude Code follows. */
-const INSTRUCTIONS = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/AGENTS.md"];
-/** An @path import: after a line start or whitespace, and shaped like a path rather than an @mention. */
-const IMPORT = /(^|\s)@([^\s`]*[./][^\s`]*?)(?=[),;:]?(\s|$))/g;
-
-/**
- * Inlines the @imports of instruction text that the mirror cannot resolve, such as @/home/me/.agents/AGENTS.md,
- * with the file's content from the remote host. Claude Code does not expand imports in an --add-dir CLAUDE.md, so
- * inlining is what makes them load. Imported files are handled the same way, five levels deep like Claude Code.
- * localDir is where the text lives in the mirror; imports that resolve there stay for Claude Code to expand.
- */
-async function inlineImports(r: Remote, home: string, text: string, remoteFile: string, localDir?: string, depth = 0) {
-  if (depth > 4) return text;
-  const lines = text.split("\n");
-  let fenced = false;
-  for (const [i, line] of lines.entries()) {
-    if (line.trimStart().startsWith("```")) fenced = !fenced;
-    if (fenced) continue;
-    for (const [, , target] of line.matchAll(IMPORT)) {
-      if (localDir && existsSync(resolve(localDir, target))) continue;
-      const remote = target.startsWith("~/")
-        ? posix.join(home, target.slice(2))
-        : posix.resolve(posix.dirname(remoteFile), target);
-      const res = await run({ host: r.host, root: "" }, `cat -- ${q(remote)}`);
-      if (res.code) continue;
-      const content = await inlineImports(r, home, res.stdout.toString("utf8"), remote, undefined, depth + 1);
-      lines[i] = lines[i].replace(`@${target}`, () => content.trimEnd());
-    }
-  }
-  return lines.join("\n");
-}
-
-async function inlineFileImports(r: Remote, home: string, file: string, remoteFile: string) {
-  if (!existsSync(file)) return;
-  writeFileSync(file, await inlineImports(r, home, readFileSync(file, "utf8"), remoteFile, dirname(file)));
-}
-
 /** Makes every command hook in a synced settings file run on the remote host. */
 function rewriteHooks(r: Remote, file: string): void {
   if (!existsSync(file)) return;
@@ -149,7 +121,7 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
   return servers;
 }
 
-type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json> };
+type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json>; instructions?: string };
 
 /**
  * Reads the remote home directory, copies remote-server.mjs to ~/.cache/claude-remote on the remote host, named by
@@ -172,41 +144,45 @@ async function prepareHost(r: Remote): Promise<{ home: string; server: string; c
 }
 
 /**
- * Copies the remote project's Claude context into a local mirror directory, and the remote user's skills, CLAUDE.md
- * and rules into a second one, then writes the MCP config and flag settings for the session. Hooks and stdio MCP
+ * Copies the remote project's Claude context into a local mirror directory, and the remote user's skills into a second
+ * one, then writes the MCP config and flag settings for the session. Hooks and stdio MCP
  * servers, including those of installed plugins, are rewritten to run on the remote host.
  */
 export async function syncContext(r: Remote) {
-  const { mirror, mcpConfig, plugins, user, settings, status } = paths(r);
+  const { mirror, mcpConfig, plugins, user, settings, status, instructions } = paths(r);
   const warnings = [await pull(r, CONTEXT, mirror)];
   for (const f of ["settings.json", "settings.local.json"]) rewriteHooks(r, join(mirror, ".claude", f));
 
   // A session in the remote home already has the user files in its project mirror.
   const { home, server, claudeJson } = await prepareHost(r);
-  for (const f of INSTRUCTIONS) await inlineFileImports(r, home, join(mirror, f), posix.join(r.root, f));
   let userDir: string | undefined;
   let remoteUser: Json = {};
   rmSync(user, { recursive: true, force: true });
   if (home && home !== r.root) {
     warnings.push(await pull({ host: r.host, root: home }, USER_CONTEXT, user));
-    const userClaudeMd = join(user, ".claude", "CLAUDE.md");
-    await inlineFileImports(r, home, userClaudeMd, posix.join(home, ".claude", "CLAUDE.md"));
     const userSettings = join(user, ".claude", "settings.json");
     rewriteHooks(r, userSettings);
     remoteUser = readJson(userSettings);
     rmSync(userSettings, { force: true });
+    // A project style of the same name wins, as it does over a user style in Claude Code.
+    const styles = join(user, ".claude", "output-styles");
+    if (existsSync(styles)) {
+      cpSync(styles, join(mirror, ".claude", "output-styles"), { recursive: true, force: false });
+      rmSync(styles, { recursive: true, force: true });
+    }
     userDir = user;
   }
   // Flag settings outrank project settings, so they carry the full merge in Claude Code's own order.
-  const localUser = readJson(join(configDir(), "settings.json"));
+  const layers = [
+    readJson(join(configDir(), "settings.json")),
+    remoteUser,
+    readJson(join(mirror, ".claude", "settings.json")),
+    readJson(join(mirror, ".claude", "settings.local.json")),
+  ];
+  const outputStyle = layers.findLast((s) => typeof s.outputStyle === "string")?.outputStyle;
   const enabledPlugins = Object.assign(
     {},
-    ...[
-      localUser,
-      remoteUser,
-      readJson(join(mirror, ".claude", "settings.json")),
-      readJson(join(mirror, ".claude", "settings.local.json")),
-    ].map((s) => s.enabledPlugins ?? {}),
+    ...layers.map((s) => s.enabledPlugins ?? {}),
     // Off in remote sessions, whatever the settings say.
     Object.fromEntries(CONFLICTING_PLUGINS.map((p) => [p, false])),
   ) as Record<string, boolean>;
@@ -215,6 +191,7 @@ export async function syncContext(r: Remote) {
     JSON.stringify(
       {
         enabledPlugins,
+        ...(outputStyle ? { outputStyle } : {}),
         ...(remoteUser.hooks ? { hooks: remoteUser.hooks } : {}),
       },
       null,
@@ -279,6 +256,9 @@ export async function syncContext(r: Remote) {
     status,
     home,
     userDir,
+    /** The snapshot directory and the CLAUDE.md for it, read on the remote host now; only a launch writes it. */
+    instructionsDir: instructions,
+    instructions: claudeJson.instructions ?? "",
     warnings: warnings.filter(Boolean).join("\n"),
     pluginDirs: plugin.pluginDirs,
     forwards: [...new Set([...forwards, ...plugin.forwards])],

@@ -12,6 +12,8 @@ export type RemoteStatus = {
   worktree?: string;
   /** Windows of the tmux session, comma separated. */
   tmux?: string;
+  /** A checksum of the instruction files; differs from the snapshot's when they changed since. */
+  ctx?: string;
   /** The SSH connection that keeps the file current has ended. */
   offline?: boolean;
 };
@@ -29,8 +31,25 @@ export type Tree = {
   isLoading: boolean;
 };
 
+/** One remote instruction file as mcp__remote__context lists it. */
+export type RemoteFile = { label: string; path: string; kind: "user" | "project" | "local" };
+
+/** The session's CLAUDE.md snapshot of the remote instruction files: claude-remote writes it at launch, /remote-context rewrites it. */
+export type Snapshot = {
+  files: RemoteFile[];
+  /** The status checksum when the snapshot was taken. */
+  ctx?: string;
+  /** Subdirectories whose CLAUDE.md files /remote-context <dir> added. */
+  dirs: string[];
+  isOff: boolean;
+  /** The snapshot's checksum is known. files lists what the last /remote-context saved; empty before one. */
+  isLoaded: boolean;
+  isLoading: boolean;
+  error?: string;
+};
+
 declare module "claude-code" {
   interface PluginState {
-    "remote-status": { status: RemoteStatus | null; tree: Tree };
+    "remote-status": { status: RemoteStatus | null; tree: Tree; snapshot: Snapshot };
   }
 }

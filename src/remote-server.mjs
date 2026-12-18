@@ -6,9 +6,9 @@
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
  */
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 /**
@@ -253,16 +253,6 @@ const expand = (s) => String(s).replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) 
 
 // list-mcp <root>: the servers from ~/.claude.json, for the client's MCP config. A stdio server is listed without its
 // command, args and env, which stay on this host; the client starts it by name with `mcp`.
-if (process.argv[2] === "list-mcp") {
-  const servers = claudeJsonServers(process.argv[3]);
-  /** @param {Record<string, any>} scope */
-  const list = (scope) =>
-    Object.fromEntries(
-      Object.entries(scope).map(([name, { command, args, env, ...rest }]) => [name, command ? { ...rest } : rest]),
-    );
-  process.stdout.write(JSON.stringify({ user: list(servers.user), local: list(servers.local) }));
-}
-
 // mcp <root> <name>: starts a stdio server from ~/.claude.json, with stdin and stdout passed through.
 if (process.argv[2] === "mcp") {
   const [root, name] = process.argv.slice(3);
@@ -283,6 +273,124 @@ if (process.argv[2] === "mcp") {
   child.on("exit", (code) => process.exit(code ?? 1));
 }
 
+/** The user's home: $HOME, as the shell and Claude Code on this host see it. */
+const userHome = () => process.env.HOME || homedir();
+
+/** An @path import: after a line start or whitespace, and shaped like a path rather than an @mention. */
+const IMPORT = /(^|\s)@([^\s`]*[./][^\s`]*?)(?=[),;:]?(\s|$))/g;
+
+/**
+ * Replaces the @imports of instruction text with the files' content, five levels deep like Claude Code. Imports in
+ * code fences stay, as do those that name no readable file.
+ * @param {string} text @param {string} base the directory relative imports start from @param {number} depth
+ * @returns {string}
+ */
+function expandImports(text, base, depth = 0) {
+  if (depth > 4) return text;
+  let fenced = false;
+  return text
+    .split("\n")
+    .map((line) => {
+      if (line.trimStart().startsWith("```")) fenced = !fenced;
+      if (fenced) return line;
+      return line.replace(IMPORT, (whole, lead, target) => {
+        const path = target.startsWith("~/") ? join(userHome(), target.slice(2)) : resolve(base, target);
+        try {
+          return lead + expandImports(readFileSync(path, "utf8"), dirname(path), depth + 1).trimEnd();
+        } catch {
+          return whole;
+        }
+      });
+    })
+    .join("\n");
+}
+
+/** The .md files under dir, sorted, any depth. @param {string} dir @returns {string[]} */
+function markdownUnder(dir) {
+  try {
+    return readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".md"))
+      .map((d) => join(d.parentPath, d.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The instruction files Claude Code would load for root, in its order: the user's ~/.claude/CLAUDE.md and rules, then
+ * the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md and .claude/rules, with AGENTS.md where a directory has
+ * no CLAUDE.md. dirs adds the files of those subdirectories and the directories between.
+ * @param {string} root @param {string[]} dirs
+ * @returns {{ label: string, path: string, kind: "user" | "project" | "local", content: string }[]}
+ */
+function instructions(root, dirs = []) {
+  const home = userHome();
+  const slash = (/** @type {string} */ p) => p.replaceAll("\\", "/");
+  /** @type {{ label: string, path: string, kind: "user" | "project" | "local", content: string }[]} */
+  const found = [];
+  const seen = new Set();
+  /** @param {string} path */
+  const add = (path) => {
+    let real;
+    let text;
+    try {
+      real = realpathSync(path);
+      text = readFileSync(real, "utf8");
+    } catch {
+      return false;
+    }
+    if (seen.has(real)) return true;
+    seen.add(real);
+    const label = slash(path).startsWith(`${slash(root)}/`)
+      ? slash(relative(root, path))
+      : slash(path).replace(slash(home), "~");
+    const kind = !label.startsWith("~/") ? (label.endsWith("CLAUDE.local.md") ? "local" : "project") : "user";
+    found.push({ label, path: slash(path), kind, content: expandImports(text, dirname(real)).trim() });
+    return true;
+  };
+  /** @param {string} dir @param {boolean} isRoot */
+  const project = (dir, isRoot) => {
+    const claude = [add(join(dir, "CLAUDE.md")), isRoot && add(join(dir, ".claude", "CLAUDE.md"))].some(Boolean);
+    if (!claude && !add(join(dir, "AGENTS.md")) && isRoot) add(join(dir, ".claude", "AGENTS.md"));
+    add(join(dir, "CLAUDE.local.md"));
+  };
+  add(join(home, ".claude", "CLAUDE.md"));
+  for (const rule of markdownUnder(join(home, ".claude", "rules"))) add(rule);
+  project(root, true);
+  for (const rule of markdownUnder(join(root, ".claude", "rules"))) add(rule);
+  for (const dir of dirs) {
+    const rel = relative(root, resolve(root, dir));
+    if (rel.startsWith("..") || isAbsolute(rel)) continue;
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    for (let i = 1; i <= parts.length; i++) project(join(root, ...parts.slice(0, i)), false);
+  }
+  return found;
+}
+
+/**
+ * The instruction files as one Markdown file for the local snapshot that Claude Code loads as CLAUDE.md.
+ * @param {ReturnType<typeof instructions>} found @returns {string}
+ */
+function renderInstructions(found) {
+  if (!found.length) return "";
+  const head =
+    "# Remote project instructions\n\nThe instruction files of the project on the remote host, as they were when the user last loaded them: at session start, or with /remote-context. Paths are on the remote host; follow these files as you would CLAUDE.md.";
+  return `${[head, ...found.map((f) => `## ${f.label} (${f.path})\n\n${f.content}`)].join("\n\n")}\n`;
+}
+
+if (process.argv[2] === "list-mcp") {
+  const servers = claudeJsonServers(process.argv[3]);
+  /** @param {Record<string, any>} scope */
+  const list = (scope) =>
+    Object.fromEntries(
+      Object.entries(scope).map(([name, { command, args, env, ...rest }]) => [name, command ? { ...rest } : rest]),
+    );
+  const root = process.argv[3];
+  const files = root ? renderInstructions(instructions(root)) : "";
+  process.stdout.write(JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files }));
+}
+
 if (process.argv[2] === "bash") {
   const host = process.argv[3] || hostname();
   const envCmd = process.argv[4];
@@ -300,6 +408,25 @@ if (process.argv[2] === "bash") {
       instructions: `bash runs on SSH host ${host} in ${root}. File operations go through the mcp__fs__* tools, which run on the same host. Search with rg, grep or find through bash.${secrets}`,
     },
     {
+      context: {
+        description: `Read the remote project's instruction files as Claude Code would load them: the user's ~/.claude/CLAUDE.md and rules, the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md, .claude/rules, and AGENTS.md where a directory has no CLAUDE.md, with @imports resolved, as JSON: { files: [{ label, path, kind }], markdown }. The session loads a snapshot of them as CLAUDE.md that the user refreshes with /remote-context; this tool only reads.`,
+        inputSchema: {
+          type: "object",
+          properties: {
+            dirs: {
+              type: "array",
+              items: { type: "string" },
+              description: "Subdirectories, relative to the project root, whose CLAUDE.md files to add",
+            },
+          },
+        },
+        run: async ({ dirs }) => {
+          const list = Array.isArray(dirs) ? dirs.filter((d) => typeof d === "string") : [];
+          const found = instructions(root, list);
+          const files = found.map(({ label, path, kind }) => ({ label, path, kind }));
+          return reply(JSON.stringify({ files, markdown: renderInstructions(found) }));
+        },
+      },
       bash: {
         description: `Run a bash command on ${host} in ${root}. Each call starts a fresh bash shell with the login environment, so cd and exported variables do not persist. stdout and stderr are merged; stdin is empty.`,
         inputSchema: {

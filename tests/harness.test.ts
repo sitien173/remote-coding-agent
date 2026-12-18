@@ -43,10 +43,7 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 test("the remote server has bash and the local one sync_context", async () => {
-  assert.deepEqual(
-    (await remote.listTools()).tools.map((t) => t.name),
-    ["bash"],
-  );
+  assert.deepEqual((await remote.listTools()).tools.map((t) => t.name).sort(), ["bash", "context"]);
   assert.deepEqual(
     (await local.listTools()).tools.map((t) => t.name),
     ["sync_context"],
@@ -137,8 +134,9 @@ test("syncContext mirrors context and points hooks and MCP servers at the remote
   writeFileSync(join(first.mirror, "stale.txt"), "old");
   const { mirror, mcpConfig } = await syncContext({ host: "fake", root });
   assert.equal(mirror, first.mirror);
-  assert.equal(readFileSync(join(mirror, "CLAUDE.md"), "utf8"), "# remote rules\n");
-  assert.equal(readFileSync(join(mirror, "AGENTS.md"), "utf8"), "# agent rules\n");
+  // Instruction files are not mirrored: the mod reads them on the remote host.
+  assert.ok(!existsSync(join(mirror, "CLAUDE.md")));
+  assert.ok(!existsSync(join(mirror, "AGENTS.md")));
   assert.ok(existsSync(join(mirror, ".claude/skills/demo/SKILL.md")));
   assert.ok(!existsSync(join(mirror, ".claude/worktrees")));
   assert.ok(!existsSync(join(mirror, ".mcp.json")));
@@ -218,12 +216,12 @@ test("syncContext copies only the context parts of .claude", async () => {
   writeFileSync(join(project, ".claude/rules/testing.md"), "# testing\n");
   writeFileSync(join(project, ".claude/history.jsonl"), "private\n");
   writeFileSync(join(project, ".claude/.credentials.json"), "{}");
+  mkdirSync(join(project, ".claude/agents"), { recursive: true });
+  writeFileSync(join(project, ".claude/agents/reviewer.md"), "# reviewer\n");
   const { mirror, warnings } = await syncContext({ host: "fake", root: project });
   assert.equal(warnings, "");
-  assert.equal(readFileSync(join(mirror, "AGENTS.md"), "utf8"), "# agent rules\n");
-  assert.equal(readFileSync(join(mirror, ".claude/CLAUDE.md"), "utf8"), "# nested rules\n");
-  assert.ok(existsSync(join(mirror, ".claude/rules/testing.md")));
-  assert.ok(!existsSync(join(mirror, "CLAUDE.md")));
+  assert.ok(existsSync(join(mirror, ".claude/agents/reviewer.md")));
+  for (const f of ["AGENTS.md", ".claude/CLAUDE.md", ".claude/rules"]) assert.ok(!existsSync(join(mirror, f)), f);
   assert.ok(!existsSync(join(mirror, ".claude/history.jsonl")));
   assert.ok(!existsSync(join(mirror, ".claude/.credentials.json")));
 });
@@ -290,10 +288,17 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.equal(installed.mcpServers.tool.command, "echo");
 });
 
-test("syncContext brings the remote user's skills, CLAUDE.md, plugins and hooks", async () => {
+test("syncContext brings the remote user's skills, agents, commands, styles, plugins and hooks", async () => {
   const home = env.CRH_FAKE_HOME;
   mkdirSync(join(home, ".claude/skills/mine"), { recursive: true });
   writeFileSync(join(home, ".claude/skills/mine/SKILL.md"), "---\nname: mine\n---\n");
+  for (const d of ["agents", "commands", "output-styles", "hooks"])
+    mkdirSync(join(home, ".claude", d), { recursive: true });
+  writeFileSync(join(home, ".claude/agents/helper.md"), "---\nname: helper\n---\n");
+  writeFileSync(join(home, ".claude/commands/ship.md"), "ship it\n");
+  writeFileSync(join(home, ".claude/output-styles/terse.md"), "user terse\n");
+  writeFileSync(join(home, ".claude/output-styles/mine.md"), "user mine\n");
+  writeFileSync(join(home, ".claude/hooks/guard.sh"), "exit 0\n");
   mkdirSync(join(home, ".agents"), { recursive: true });
   writeFileSync(join(home, ".claude/CLAUDE.md"), "# remote user rules\n@~/.agents/AGENTS.md\nmail me@example.com\n");
   writeFileSync(join(home, ".agents/AGENTS.md"), "# agent rules\n@nested.md\n```\n@not-an-import.md\n```\n");
@@ -302,24 +307,31 @@ test("syncContext brings the remote user's skills, CLAUDE.md, plugins and hooks"
   const hook = 'printf %s "$CLAUDE_PROJECT_DIR" > user-hook.txt';
   const userSettings = {
     enabledPlugins: { "user-plugin@m": true },
+    outputStyle: "terse",
     hooks: { SessionStart: [{ hooks: [{ type: "command", command: hook }] }] },
   };
   writeFileSync(join(home, ".claude/settings.json"), JSON.stringify(userSettings));
 
   const project = fwd(mkdtempSync(join(tmpdir(), "crh-user-")));
-  const { userDir, settings } = await syncContext({ host: "fake", root: project });
+  mkdirSync(join(project, ".claude/output-styles"), { recursive: true });
+  writeFileSync(join(project, ".claude/output-styles/mine.md"), "project mine\n");
+  const { userDir, settings, mirror } = await syncContext({ host: "fake", root: project });
   assert.ok(userDir);
   assert.ok(existsSync(join(userDir, ".claude/skills/mine/SKILL.md")));
-  const claudeMd = readFileSync(join(userDir, ".claude/CLAUDE.md"), "utf8");
-  assert.equal(
-    claudeMd,
-    "# remote user rules\n# agent rules\n# nested rules\n```\n@not-an-import.md\n```\nmail me@example.com\n",
-  );
+  for (const f of ["agents/helper.md", "commands/ship.md", "hooks/guard.sh"]) {
+    assert.ok(existsSync(join(userDir, ".claude", f)), f);
+  }
+  // Output styles load from the project mirror; a project style of the same name wins.
+  assert.ok(!existsSync(join(userDir, ".claude/output-styles")));
+  assert.equal(readFileSync(join(mirror, ".claude/output-styles/terse.md"), "utf8"), "user terse\n");
+  assert.equal(readFileSync(join(mirror, ".claude/output-styles/mine.md"), "utf8"), "project mine\n");
+  assert.ok(!existsSync(join(userDir, ".claude/CLAUDE.md")));
   assert.ok(!existsSync(join(userDir, ".claude/history.jsonl")));
   assert.ok(!existsSync(join(userDir, ".claude/settings.json")));
 
   const flags = JSON.parse(readFileSync(settings, "utf8"));
   assert.equal(flags.enabledPlugins["user-plugin@m"], true);
+  assert.equal(flags.outputStyle, "terse");
   const command = flags.hooks.SessionStart[0].hooks[0].command;
   assert.equal(spawnSync("bash", ["-c", command], { input: "{}" }).status, 0);
   assert.equal(readFileSync(join(project, "user-hook.txt"), "utf8"), project);
@@ -329,6 +341,44 @@ test("syncContext brings the remote user's skills, CLAUDE.md, plugins and hooks"
     encoding: "utf8",
   }).stdout.trim();
   assert.equal((await syncContext({ host: "fake", root: homeRoot })).userDir, undefined);
+});
+
+test("the context tool reads the instruction files Claude Code would load, with imports", async () => {
+  // The user's ~/.claude/CLAUDE.md and its imports come from the test before this one.
+  mkdirSync(join(root, ".claude/rules"), { recursive: true });
+  writeFileSync(join(root, ".claude/rules/style.md"), "# style\n");
+  mkdirSync(join(root, "sub"), { recursive: true });
+  writeFileSync(join(root, "sub/CLAUDE.md"), "# sub rules\n");
+  writeFileSync(join(root, "sub/AGENTS.md"), "# sub agents\n");
+  const res = await call(remote, "context", { dirs: ["sub", "../outside"] });
+  const { files, markdown } = JSON.parse(res.text) as {
+    files: { label: string; path: string; kind: string }[];
+    markdown: string;
+  };
+  assert.deepEqual(
+    files.map((f) => [f.label, f.kind]),
+    [
+      ["~/.claude/CLAUDE.md", "user"],
+      ["CLAUDE.md", "project"],
+      [".claude/rules/style.md", "project"],
+      ["sub/CLAUDE.md", "project"],
+    ],
+  );
+  assert.ok(files.every((f) => f.path.endsWith(f.label.replace("~/", ""))));
+  assert.ok(markdown.startsWith("# Remote project instructions\n"));
+  assert.ok(files.every((f) => markdown.includes(`## ${f.label} (${f.path})`)));
+  const body = markdown;
+  assert.ok(
+    body.includes(
+      "# remote user rules\n# agent rules\n# nested rules\n```\n@not-an-import.md\n```\nmail me@example.com",
+    ),
+  );
+  // AGENTS.md loads only where a directory has no CLAUDE.md.
+  assert.ok(!body.includes("# agent rules\n\n") && !body.includes("sub agents"));
+  // A launch writes the same snapshot, without the subdirectories.
+  const synced = await syncContext({ host: "fake", root });
+  assert.ok(synced.instructions.includes("## CLAUDE.md (") && !synced.instructions.includes("sub rules"));
+  assert.ok(body.includes("# sub rules"));
 });
 
 test("the status watcher reports the remote branch, changes and worktree", async () => {
@@ -350,8 +400,9 @@ test("the status watcher reports the remote branch, changes and worktree", async
     child.stdout?.destroy();
   };
   await watch(repo, (s) => s.branch !== undefined);
+  assert.match(status().ctx, /^\d+$/);
   assert.deepEqual(
-    { ...status(), offline: undefined },
+    { ...status(), offline: undefined, ctx: undefined },
     {
       host: "fake",
       path: repo,
@@ -363,6 +414,7 @@ test("the status watcher reports the remote branch, changes and worktree", async
       worktree: "",
       tmux: "",
       offline: undefined,
+      ctx: undefined,
     },
   );
   await watch(worktree, (s) => s.branch === "side");

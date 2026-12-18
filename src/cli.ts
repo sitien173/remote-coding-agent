@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { posix, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { q, run, sshArgv } from "./remote.ts";
 import { watchStatus } from "./status.ts";
 import { syncContext } from "./sync.ts";
@@ -33,10 +34,10 @@ This session works on a project on another machine. The local machine only holds
 - The project lives on SSH host ${host} at ${root}.
 - Local Bash, PowerShell, Read, Edit, Write, Glob, Grep and NotebookEdit are disabled. Use the mcp__fs__* tools for file work and mcp__remote__bash for shell commands. Both run on ${host}.
 - mcp__fs__* is the filesystem MCP server on ${host}. It allows ${root}, ${home || "the remote home"} and /tmp. Use absolute paths. mcp__fs__read_media_file shows remote images.
-- The local working directory ${mirror} only mirrors the project's CLAUDE.md, AGENTS.md and .claude/. Do not edit it; the next sync overwrites it.
+- The local working directory ${mirror} only mirrors the project's .claude/ skills, agents, commands, hooks and settings, and its .mcp.json. Do not edit it; the next sync overwrites it.
 - A path under ${mirror}, such as a skill script, is the same relative path under ${root}.${
     userDir
-      ? `\n- The remote user's skills, CLAUDE.md and rules from ${home}/.claude are mirrored in ${userDir}/.claude. A path there is the same relative path under ${home}.`
+      ? `\n- The remote user's skills, agents, commands and hook scripts from ${home}/.claude are mirrored in ${userDir}/.claude; the user's output styles are in the project mirror. A path there is the same relative path under ${home}.`
       : ""
   }
 
@@ -67,7 +68,8 @@ Run dev servers, watchers and jobs that may take longer than 60 minutes in a tmu
 
 ## Context changes
 
-- After CLAUDE.md, AGENTS.md, .claude/ or .mcp.json change on ${host}, call mcp__claude-remote__sync_context. Then ask the user to run /reload-skills, or /reload-plugins for hooks and agents. Changes to .mcp.json or ~/.claude.json MCP servers need a new session.
+- The project's instructions (CLAUDE.md, AGENTS.md, .claude/rules and the user's ~/.claude/CLAUDE.md, read on ${host}) are loaded as a CLAUDE.md snapshot taken at session start. The user refreshes it with /remote-context, or adds a subdirectory's CLAUDE.md with /remote-context <dir>; the new snapshot applies after /compact or /clear. After you edit an instruction file, tell the user to run /remote-context and then /compact; mcp__remote__context reads the current files without changing the snapshot.
+- After .claude/ or .mcp.json change on ${host}, call mcp__claude-remote__sync_context. Then ask the user to run /reload-skills, or /reload-plugins for hooks and agents. Changes to .mcp.json or ~/.claude.json MCP servers need a new session.
 - Project hooks and stdio MCP servers run on ${host}.`;
 }
 
@@ -125,21 +127,27 @@ if (!host || host.startsWith("-")) {
 
 try {
   const root = await resolveRoot(host, dir);
-  const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = await syncContext({
+  const synced = await syncContext({
     host,
     root,
   });
+  const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = synced;
   if (warnings) console.error(`claude-remote: sync skipped some files:\n${warnings}`);
   if (syncOnly) {
     console.log(`Synced ${host}:${root} into ${mirror}`);
     process.exit(0);
   }
+  // The session's snapshot of the remote instruction files: Claude Code loads it as CLAUDE.md, and only /remote-context
+  // changes it, taking effect at the next /compact or /clear.
+  mkdirSync(synced.instructionsDir, { recursive: true });
+  writeFileSync(join(synced.instructionsDir, "CLAUDE.md"), synced.instructions);
   const args = [
     ...["--mcp-config", mcpConfig],
     ...["--disallowedTools", LOCAL_TOOLS.join(",")],
     ...["--allowedTools", "mcp__remote,mcp__fs,mcp__claude-remote"],
     ...["--settings", settings],
     ...(userDir ? ["--add-dir", userDir] : []),
+    ...["--add-dir", synced.instructionsDir],
     ...["--append-system-prompt", prompt(host, root, mirror, home, userDir)],
     ...[STATUS_MOD, ...pluginDirs].flatMap((d) => ["--plugin-dir", d]),
     ...extra,
@@ -149,7 +157,6 @@ try {
   const claude = spawn(process.env.CLAUDE_REMOTE_CLAUDE ?? "claude", args, {
     cwd: mirror,
     stdio: "inherit",
-    // Loads CLAUDE.md and rules from the --add-dir user mirror.
     env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
   });
   process.on("SIGINT", () => {}); // Claude Code handles Ctrl+C itself
