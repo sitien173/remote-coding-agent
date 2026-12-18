@@ -1,0 +1,116 @@
+# claude-remote
+
+Run a local Claude Code session against a project on a remote machine over SSH.
+
+Claude Code and your Claude login stay on the client. The remote machine needs no Claude install, no login and no credentials. It only needs to accept your existing SSH key.
+
+## How it works
+
+`claude-remote [host] [dir]` does four things:
+
+1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$CLAUDE_REMOTE_HOST`.
+2. Copies the project's Claude context into a local mirror under `~/.claude-remote/`: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, and from `.claude/` only `CLAUDE.md`, `AGENTS.md`, `rules`, `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Claude Code reads `AGENTS.md` itself when no `CLAUDE.md` exists.
+3. Rewrites the mirrored context so it acts on the remote machine:
+   - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
+   - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
+   - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. Servers that run the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` stay local.
+   - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session.
+4. Starts `claude` in the mirror with:
+   - a local stdio MCP server named `remote`, whose tools run over SSH;
+   - the local `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Glob`, `Grep` and `NotebookEdit` tools disabled;
+   - all `mcp__remote__*` tools allowed without permission prompts;
+   - a short system prompt that maps the mirror to the remote path.
+
+Claude Code then loads skills, agents, commands, hooks, plugins and MCP servers from the mirror the same way it loads any project. Your user-level `~/.claude` on the client still applies.
+
+The remote user's level is mirrored too, unless the session is in the remote home directory, where the project mirror already holds it:
+
+- `~/.claude/skills`, `~/.claude/CLAUDE.md` and `~/.claude/rules` go to a second mirror that Claude Code loads with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`.
+- `enabledPlugins` and hooks from the remote `~/.claude/settings.json` go to a generated `--settings` file. Hooks run on the remote host. `enabledPlugins` is merged in Claude Code's order: client user, remote user, project, project local.
+- An `@import` that the mirror cannot resolve, such as `@/home/me/.agents/AGENTS.md`, is replaced by the file's content from the remote host, five levels deep. Claude Code does not expand imports in an `--add-dir` CLAUDE.md.
+
+### Remote tools
+
+| Server | Tools | How it runs |
+| --- | --- | --- |
+| `fs` | The official [filesystem MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) `@modelcontextprotocol/server-filesystem@2.4.3`: `read_text_file`, `read_media_file`, `read_multiple_files`, `write_file`, `edit_file`, `list_directory`, `directory_tree`, `search_files`, `move_file`, `get_file_info` and more | On the remote host over one SSH session for the whole Claude session, so a call costs no SSH handshake. Allowed directories: the project, the remote home and `/tmp`. Uses a global `mcp-server-filesystem` when installed, otherwise `npx`. |
+| `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `CLAUDE_REMOTE_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/claude-remote/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
+| `claude-remote` | `sync_context`: copies the remote context into the mirror again. | Locally, because it writes the local mirror. |
+
+Searching uses `rg`, `grep` or `find` through `bash`, or `search_files`.
+
+## Requirements
+
+- **Client:** Node.js 22.18 or later, an OpenSSH `ssh` client, `tar`, and Claude Code with `claude` on `PATH`.
+- **Remote:** a POSIX shell, `bash`, `tar`, and Node.js 18 or later on the login `PATH`, for the `bash` and filesystem servers. `npm i -g @modelcontextprotocol/server-filesystem@2.4.3` makes the filesystem server start faster than `npx`.
+- **SSH:** key or agent login that needs no password prompt. Every connection uses `BatchMode=yes`.
+
+## Install
+
+```bash
+git clone <this repository>
+cd claude-remote
+pnpm install
+pnpm link --global
+```
+
+Node runs the TypeScript sources directly, so there is no build step. Node does not strip types from files under `node_modules`, so install from a clone with `pnpm link --global` or run `node src/cli.ts`. A registry install does not work.
+
+## Usage
+
+```bash
+claude-remote devbox ~/projects/api              # interactive session
+claude-remote devbox ~/projects/api -- --model opus -c
+claude-remote devbox ~/projects/api -- -p "run the tests"
+claude-remote sync devbox ~/projects/api         # refresh the mirror only
+```
+
+Arguments after `--` go to `claude` unchanged. With `CLAUDE_REMOTE_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
+
+### Reloading context
+
+When `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.mcp.json` change on the remote machine:
+
+1. Ask Claude to call `mcp__claude-remote__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
+2. Run `/reload-skills` for skills, or `/reload-plugins` for hooks, agents and plugins.
+3. Restart the session for `.mcp.json` changes.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CLAUDE_REMOTE_HOST` | none | Default SSH host when the command line names none. |
+| `CLAUDE_REMOTE_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
+| `CLAUDE_REMOTE_HOME` | `~/.claude-remote` | Where mirrors and generated MCP configs live. |
+| `CLAUDE_REMOTE_CLAUDE` | `claude` | Claude Code executable. |
+| `CLAUDE_REMOTE_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. It applies to `bash` only; hooks and MCP servers keep the login environment. |
+
+On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
+
+## Security
+
+There is no command policy. Claude can run any command the SSH account can run on the remote machine. Use an account without root or sudo rights, on machines you control.
+
+With `CLAUDE_REMOTE_ENV`, every command Claude runs inherits what your shell startup files export, often API keys and tokens. A command that prints its environment puts them into the conversation. The server tells Claude not to print them, but that is an instruction, not a control.
+
+## Limitations
+
+- `bash` does not keep `cd` or exported variables between calls.
+- `bash` uses the environment from session start. Changes to `~/.profile`, `~/.zshrc` or nvm take effect after `/mcp` reconnects `remote`, or in a new session.
+- If the SSH connection drops, the `remote` and `fs` servers fail. Reconnect them with `/mcp`.
+- Only the project root `CLAUDE.md` is loaded. `CLAUDE.md` files in subdirectories are not.
+- Plugins installed from marketplaces live on the client, so their hooks run on the client. A Windows client needs the tools those hooks call, such as `python3`.
+- The mirror is read-only by convention. Local edits to it are lost on the next sync.
+- In Git Bash on Windows, an absolute remote path such as `/srv/app` is converted to a Windows path before Node sees it. Use `~/...`, run from PowerShell or cmd, or set `MSYS_NO_PATHCONV=1`. A `~/...` path that the local shell expanded is mapped back to the remote home.
+
+## Development
+
+```bash
+pnpm run verify   # tsc, biome, node --test
+```
+
+Tests use `tests/fake-ssh.mjs`, which runs the "remote" command locally with bash, so no SSH server is needed.
+
+## License
+
+Apache-2.0. See `LICENSE` and `NOTICE`.

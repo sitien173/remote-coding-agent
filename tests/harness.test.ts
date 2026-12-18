@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { Client } from "@modelcontextprotocol/client";
+import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { syncContext } from "../src/sync.ts";
+
+const fwd = (p: string) => p.replaceAll("\\", "/");
+const root = fwd(mkdtempSync(join(tmpdir(), "crh-remote-")));
+const env = {
+  CLAUDE_REMOTE_HOME: mkdtempSync(join(tmpdir(), "crh-home-")),
+  CLAUDE_REMOTE_SSH: `node ${fwd(join(import.meta.dirname, "fake-ssh.mjs"))}`,
+  CLAUDE_CONFIG_DIR: mkdtempSync(join(tmpdir(), "crh-config-")),
+  CRH_FAKE_HOME: fwd(mkdtempSync(join(tmpdir(), "crh-fake-home-"))),
+};
+Object.assign(process.env, env);
+
+/** Connects an MCP client the way Claude Code would, from an entry of the generated MCP config. */
+async function connect(server: { command: string; args: string[]; env?: Record<string, string> }) {
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(
+    new StdioClientTransport({ ...server, env: { ...getDefaultEnvironment(), ...env, ...server.env } }),
+  );
+  return client;
+}
+
+let local: Client;
+let remote: Client;
+before(async () => {
+  const { mcpConfig } = await syncContext({ host: "fake", root });
+  const servers = JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers;
+  [local, remote] = await Promise.all([connect(servers["claude-remote"]), connect(servers.remote)]);
+});
+after(() => Promise.all([local.close(), remote.close()]));
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
+  const res = await client.callTool({ name, arguments: args }, { signal });
+  return { text: (res.content as { text: string }[])[0].text, isError: Boolean(res.isError) };
+}
+
+test("the remote server has bash and the local one sync_context", async () => {
+  assert.deepEqual(
+    (await remote.listTools()).tools.map((t) => t.name),
+    ["bash"],
+  );
+  assert.deepEqual(
+    (await local.listTools()).tools.map((t) => t.name),
+    ["sync_context"],
+  );
+  assert.match((await call(local, "sync_context")).text, /Synced the remote context/);
+});
+
+test("bash runs in the project root and reports the exit code", async () => {
+  writeFileSync(join(root, "b.txt"), "hello");
+  const res = await call(remote, "bash", { command: 'cat b.txt; echo " it\'s"; echo oops >&2; exit 3' });
+  assert.equal(res.isError, true);
+  assert.match(res.text, /hello it's/);
+  assert.match(res.text, /oops/);
+  assert.match(res.text, /\[exit 3\]$/);
+  const ok = await call(remote, "bash", { command: "cat; echo done" });
+  assert.deepEqual(ok, { text: "done\n", isError: false });
+});
+
+test("bash stops at the timeout, on cancel, and clips long output", async () => {
+  const slow = await call(remote, "bash", { command: "sleep 5", timeout_ms: 300 });
+  assert.equal(slow.isError, true);
+  assert.match(slow.text, /^\[timed out after 300 ms\]\n\[exit 124\]$/);
+  await assert.rejects(call(remote, "bash", { command: "sleep 5" }, AbortSignal.timeout(300)));
+  const long = await call(remote, "bash", { command: "head -c 100000 /dev/zero | tr '\\0' a; echo; echo END" });
+  assert.match(long.text, /^a{15000}\n\[\.\.\. \d+ bytes cut \.\.\.\]\n/);
+  assert.match(long.text, /END\n$/);
+  assert.ok(long.text.length < 31_000);
+  const bad = await call(remote, "bash", { command: "true", timeout_ms: 0 });
+  assert.equal(bad.isError, true);
+});
+
+/** Starts the remote server with CLAUDE_REMOTE_ENV set to cmd. */
+async function startWithEnv(cmd: string) {
+  process.env.CLAUDE_REMOTE_ENV = cmd;
+  try {
+    const { mcpConfig } = await syncContext({ host: "fake", root });
+    return await connect(JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers.remote);
+  } finally {
+    delete process.env.CLAUDE_REMOTE_ENV;
+  }
+}
+
+// Skipped on Windows: Git Bash prints PATH as /c/..., which Node on Windows cannot use to find bash.
+test("CLAUDE_REMOTE_ENV loads the environment bash commands run with", {
+  skip: process.platform === "win32",
+}, async () => {
+  // Startup files that print to stdout must not leak into the environment or the MCP stream.
+  const client = await startWithEnv("echo noise; FOO='a b' bash -c");
+  try {
+    const res = await call(client, "bash", { command: 'printf "%s|%s" "$FOO" "$PWD"' });
+    assert.deepEqual(res, { text: `a b|${root}`, isError: false });
+    assert.match(client.getInstructions() ?? "", /never print the whole environment/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a failing CLAUDE_REMOTE_ENV falls back to the login environment and says so once", async () => {
+  const client = await startWithEnv("exit 3;");
+  try {
+    const first = await call(client, "bash", { command: "echo ran" });
+    assert.match(first.text, /^\[claude-remote: CLAUDE_REMOTE_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/);
+    assert.equal((await call(client, "bash", { command: "echo ran" })).text, "ran\n");
+  } finally {
+    await client.close();
+  }
+});
+
+test("syncContext mirrors context and points hooks and MCP servers at the remote", async () => {
+  mkdirSync(join(root, ".claude/skills/demo"), { recursive: true });
+  mkdirSync(join(root, ".claude/worktrees/w"), { recursive: true });
+  writeFileSync(join(root, "CLAUDE.md"), "# remote rules\n");
+  writeFileSync(join(root, "AGENTS.md"), "# agent rules\n");
+  writeFileSync(join(root, ".claude/skills/demo/SKILL.md"), "---\nname: demo\n---\n");
+  writeFileSync(join(root, ".claude/worktrees/w/big.txt"), "x");
+  const hook = 'cat > hook-in.json; printf %s "$CLAUDE_PROJECT_DIR" > hook-dir.txt';
+  const settings = { hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hook }] }] } };
+  writeFileSync(join(root, ".claude/settings.json"), JSON.stringify(settings));
+  const mcp = {
+    mcpServers: {
+      local: { command: "echo", args: ["hi there"], env: { A: "b c" } },
+      web: { type: "http", url: "https://example.invalid/mcp" },
+    },
+  };
+  writeFileSync(join(root, ".mcp.json"), JSON.stringify(mcp));
+
+  const first = await syncContext({ host: "fake", root });
+  writeFileSync(join(first.mirror, "stale.txt"), "old");
+  const { mirror, mcpConfig } = await syncContext({ host: "fake", root });
+  assert.equal(mirror, first.mirror);
+  assert.equal(readFileSync(join(mirror, "CLAUDE.md"), "utf8"), "# remote rules\n");
+  assert.equal(readFileSync(join(mirror, "AGENTS.md"), "utf8"), "# agent rules\n");
+  assert.ok(existsSync(join(mirror, ".claude/skills/demo/SKILL.md")));
+  assert.ok(!existsSync(join(mirror, ".claude/worktrees")));
+  assert.ok(!existsSync(join(mirror, ".mcp.json")));
+  assert.ok(!existsSync(join(mirror, "stale.txt")));
+
+  const servers = JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers;
+  assert.deepEqual(servers.web, mcp.mcpServers.web);
+  assert.equal(servers["claude-remote"].command, process.execPath);
+  assert.equal(servers["claude-remote"].env.CLAUDE_REMOTE_ROOT, root);
+  assert.equal(servers.remote.timeout, 3_660_000);
+  assert.match(servers.remote.args.at(-1), /\.cache\/claude-remote\/server-\w{12}\.mjs\W+bash\W+fake/);
+  const fsStart = servers.fs.args.at(-1);
+  assert.match(fsStart, /mcp-server-filesystem/);
+  assert.match(fsStart, /@modelcontextprotocol\/server-filesystem@2\.4\.3/);
+  assert.ok(fsStart.includes(root) && fsStart.includes("/tmp"));
+  const local = spawnSync(servers.local.command, servers.local.args, { encoding: "utf8" });
+  assert.equal(local.stdout, "hi there\n");
+
+  const synced = JSON.parse(readFileSync(join(mirror, ".claude/settings.json"), "utf8"));
+  const command = synced.hooks.PreToolUse[0].hooks[0].command;
+  const ran = spawnSync("bash", ["-c", command], { input: '{"tool":"x"}', encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(readFileSync(join(root, "hook-in.json"), "utf8"), '{"tool":"x"}');
+  assert.equal(readFileSync(join(root, "hook-dir.txt"), "utf8"), root);
+});
+
+test("syncContext copies only the context parts of .claude", async () => {
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-ctx-")));
+  mkdirSync(join(project, ".claude/rules"), { recursive: true });
+  writeFileSync(join(project, "AGENTS.md"), "# agent rules\n");
+  writeFileSync(join(project, ".claude/CLAUDE.md"), "# nested rules\n");
+  writeFileSync(join(project, ".claude/rules/testing.md"), "# testing\n");
+  writeFileSync(join(project, ".claude/history.jsonl"), "private\n");
+  writeFileSync(join(project, ".claude/.credentials.json"), "{}");
+  const { mirror, warnings } = await syncContext({ host: "fake", root: project });
+  assert.equal(warnings, "");
+  assert.equal(readFileSync(join(mirror, "AGENTS.md"), "utf8"), "# agent rules\n");
+  assert.equal(readFileSync(join(mirror, ".claude/CLAUDE.md"), "utf8"), "# nested rules\n");
+  assert.ok(existsSync(join(mirror, ".claude/rules/testing.md")));
+  assert.ok(!existsSync(join(mirror, "CLAUDE.md")));
+  assert.ok(!existsSync(join(mirror, ".claude/history.jsonl")));
+  assert.ok(!existsSync(join(mirror, ".claude/.credentials.json")));
+});
+
+test("syncContext follows skill symlinks and survives broken ones", {
+  skip: process.platform === "win32",
+}, async () => {
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-link-")));
+  mkdirSync(join(project, ".agents/skills/real"), { recursive: true });
+  mkdirSync(join(project, ".claude/skills"), { recursive: true });
+  writeFileSync(join(project, ".agents/skills/real/SKILL.md"), "---\nname: real\n---\n");
+  symlinkSync("../../.agents/skills/real", join(project, ".claude/skills/real"));
+  symlinkSync("../../.agents/skills/gone", join(project, ".claude/skills/gone"));
+  const { mirror, warnings } = await syncContext({ host: "fake", root: project });
+  assert.ok(existsSync(join(mirror, ".claude/skills/real/SKILL.md")));
+  assert.match(warnings, /gone/);
+});
+
+test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP ports", async () => {
+  const config = env.CLAUDE_CONFIG_DIR;
+  const plugin = (name: string, files: Record<string, unknown>) => {
+    const dir = join(config, "plugins", "cache", name);
+    for (const [file, json] of Object.entries(files)) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(json));
+    }
+    return [{ scope: "user", installPath: dir }];
+  };
+  const plugins = {
+    "remote-one@m": plugin("remote-one", {
+      ".claude-plugin/plugin.json": { name: "remote-one", mcpServers: "./servers.json" },
+      "servers.json": { mcpServers: { tool: { command: "echo", args: ["from remote"], timeout: 600 } } },
+      "skills/s/SKILL.md": "skill",
+    }),
+    "web@m": plugin("web", {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal MCP config placeholder
+      ".mcp.json": { mcpServers: { web: { type: "http", url: "${CRH_TEST_URL:-http://127.0.0.1:8765/mcp}" } } },
+    }),
+    "local@m": plugin("local", {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal MCP config placeholder
+      ".mcp.json": { mcpServers: { own: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.js"] } } },
+    }),
+    "off@m": plugin("off", { ".mcp.json": { mcpServers: { x: { command: "echo" } } } }),
+  };
+  writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
+  const user = { enabledPlugins: { "remote-one@m": true, "off@m": false, "web@m": false } };
+  writeFileSync(join(config, "settings.json"), JSON.stringify(user));
+
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-plugins-")));
+  mkdirSync(join(project, ".claude"));
+  const projectSettings = { enabledPlugins: { "web@m": true, "local@m": true } };
+  writeFileSync(join(project, ".claude/settings.json"), JSON.stringify(projectSettings));
+  const { pluginDirs, forwards } = await syncContext({ host: "fake", root: project });
+  assert.deepEqual(forwards, [8765]);
+  assert.equal(pluginDirs.length, 1);
+  const copy = pluginDirs[0];
+  assert.ok(copy.endsWith("remote-one"));
+  assert.ok(existsSync(join(copy, "skills/s/SKILL.md")));
+  const server = JSON.parse(readFileSync(join(copy, "servers.json"), "utf8")).mcpServers.tool;
+  assert.equal(server.timeout, 600);
+  assert.equal(spawnSync(server.command, server.args, { encoding: "utf8" }).stdout, "from remote\n");
+  const installed = JSON.parse(readFileSync(join(config, "plugins/cache/remote-one/servers.json"), "utf8"));
+  assert.equal(installed.mcpServers.tool.command, "echo");
+});
+
+test("syncContext brings the remote user's skills, CLAUDE.md, plugins and hooks", async () => {
+  const home = env.CRH_FAKE_HOME;
+  mkdirSync(join(home, ".claude/skills/mine"), { recursive: true });
+  writeFileSync(join(home, ".claude/skills/mine/SKILL.md"), "---\nname: mine\n---\n");
+  mkdirSync(join(home, ".agents"), { recursive: true });
+  writeFileSync(join(home, ".claude/CLAUDE.md"), "# remote user rules\n@~/.agents/AGENTS.md\nmail me@example.com\n");
+  writeFileSync(join(home, ".agents/AGENTS.md"), "# agent rules\n@nested.md\n```\n@not-an-import.md\n```\n");
+  writeFileSync(join(home, ".agents/nested.md"), "# nested rules\n");
+  writeFileSync(join(home, ".claude/history.jsonl"), "private\n");
+  const hook = 'printf %s "$CLAUDE_PROJECT_DIR" > user-hook.txt';
+  const userSettings = {
+    enabledPlugins: { "user-plugin@m": true },
+    hooks: { SessionStart: [{ hooks: [{ type: "command", command: hook }] }] },
+  };
+  writeFileSync(join(home, ".claude/settings.json"), JSON.stringify(userSettings));
+
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-user-")));
+  const { userDir, settings } = await syncContext({ host: "fake", root: project });
+  assert.ok(userDir);
+  assert.ok(existsSync(join(userDir, ".claude/skills/mine/SKILL.md")));
+  const claudeMd = readFileSync(join(userDir, ".claude/CLAUDE.md"), "utf8");
+  assert.equal(
+    claudeMd,
+    "# remote user rules\n# agent rules\n# nested rules\n```\n@not-an-import.md\n```\nmail me@example.com\n",
+  );
+  assert.ok(!existsSync(join(userDir, ".claude/history.jsonl")));
+  assert.ok(!existsSync(join(userDir, ".claude/settings.json")));
+
+  const flags = JSON.parse(readFileSync(settings, "utf8"));
+  assert.equal(flags.enabledPlugins["user-plugin@m"], true);
+  const command = flags.hooks.SessionStart[0].hooks[0].command;
+  assert.equal(spawnSync("bash", ["-c", command], { input: "{}" }).status, 0);
+  assert.equal(readFileSync(join(project, "user-hook.txt"), "utf8"), project);
+
+  // In the remote home itself the project mirror already holds these files.
+  const homeRoot = spawnSync("bash", ["-c", `cd ${JSON.stringify(home)} && pwd -P`], {
+    encoding: "utf8",
+  }).stdout.trim();
+  assert.equal((await syncContext({ host: "fake", root: homeRoot })).userDir, undefined);
+});

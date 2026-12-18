@@ -1,0 +1,29 @@
+{
+  "name": "claude-remote",
+  "version": "0.1.0",
+  "description": "Run a local Claude Code session against a project on a remote machine over SSH",
+  "type": "module",
+  "packageManager": "pnpm@11.2.2",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "claude-remote": "src/cli.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "verify": "pnpm run check && pnpm run lint && pnpm run test"
+  },
+  "dependencies": {
+    "claude-remote": "link:"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3"
+  }
+}
