@@ -28,6 +28,11 @@ const USER_CONTEXT = [".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".
 const MCP_ENTRY = resolve(import.meta.dirname, "mcp.ts");
 /** The bash MCP server, copied to the remote host and started there over one SSH session. */
 const REMOTE_SERVER = resolve(import.meta.dirname, "remote-server.mjs");
+/**
+ * Plugins that clash with the harness: filetree draws the local folder, which here is only the context mirror, beside
+ * the remote-status mod's Remote files pane.
+ */
+const CONFLICTING_PLUGINS = ["filetree@claude-code-filetree"];
 /** File tools: the official filesystem MCP server, run on the remote host over one SSH session. */
 const FS_PACKAGE = "@modelcontextprotocol/server-filesystem@2.4.3";
 
@@ -202,6 +207,8 @@ export async function syncContext(r: Remote) {
       readJson(join(mirror, ".claude", "settings.json")),
       readJson(join(mirror, ".claude", "settings.local.json")),
     ].map((s) => s.enabledPlugins ?? {}),
+    // Off in remote sessions, whatever the settings say.
+    Object.fromEntries(CONFLICTING_PLUGINS.map((p) => [p, false])),
   ) as Record<string, boolean>;
   writeFileSync(
     settings,

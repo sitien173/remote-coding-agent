@@ -276,7 +276,8 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   mkdirSync(join(project, ".claude"));
   const projectSettings = { enabledPlugins: { "web@m": true, "local@m": true } };
   writeFileSync(join(project, ".claude/settings.json"), JSON.stringify(projectSettings));
-  const { pluginDirs, forwards } = await syncContext({ host: "fake", root: project });
+  const { pluginDirs, forwards, settings } = await syncContext({ host: "fake", root: project });
+  assert.equal(JSON.parse(readFileSync(settings, "utf8")).enabledPlugins["filetree@claude-code-filetree"], false);
   assert.deepEqual(forwards, [8765]);
   assert.equal(pluginDirs.length, 1);
   const copy = pluginDirs[0];
