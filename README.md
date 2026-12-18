@@ -50,6 +50,10 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 
 `claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.claude-remote/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
 
+## Remote files pane
+
+In `claude-remote` sessions the same mod opens a **Remote files** pane (or run `/files`) with the remote project's tree: folders first, git-ignored entries dimmed, `M`, `A`, `D` and `U` marks from `git status`, and `●` on folders with changes. Press a folder to expand or collapse it; the header has **Refresh** and **Collapse**. It lists through `mcp__remote__bash` over the session's open connection, one call for all expanded folders, and refreshes after each turn and when the branch or the number of changes moves. Those calls do not appear in the conversation. It is a small tree, not a file manager: there is no preview, search or editing.
+
 ## Requirements
 
 - **Client:** Node.js 22.18 or later, an OpenSSH `ssh` client, `tar`, and Claude Code with `claude` on `PATH`.

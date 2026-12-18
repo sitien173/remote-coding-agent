@@ -16,8 +16,21 @@ export type RemoteStatus = {
   offline?: boolean;
 };
 
+/** One entry of a remote directory. */
+export type Entry = { name: string; isDir: boolean; size: number; isIgnored?: boolean };
+
+/** The remote file tree: listed directories by path relative to the project root ("" is the root). */
+export type Tree = {
+  dirs: Record<string, Entry[]>;
+  expanded: string[];
+  /** git status --short codes by path relative to the project root, such as "M", "A", "D" or "??". */
+  git: Record<string, string>;
+  error?: string;
+  isLoading: boolean;
+};
+
 declare module "claude-code" {
   interface PluginState {
-    "remote-status": { status: RemoteStatus | null };
+    "remote-status": { status: RemoteStatus | null; tree: Tree };
   }
 }
