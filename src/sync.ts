@@ -3,9 +3,11 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
-import { configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
+import { fetchPlugin, isApproved, type Pending, revision, storePath } from "./plugin-store.ts";
+import { resolvePlugins } from "./plugin-sync.ts";
+import { clientInstalls, configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
 import { login, q, type Remote, run, setting, sshArgv, sshStdio } from "./remote.ts";
-import type { Agent } from "./remote-server.mjs";
+import type { Agent, PluginState } from "./remote-server.mjs";
 
 export type { Agent };
 
@@ -127,7 +129,21 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
   return servers;
 }
 
-export type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json>; instructions?: string };
+/** One plugin in claude-remote plugins status: the settings layer that decided, where its files come from, what happens. */
+export interface PluginReportRow {
+  key: string;
+  layer: string;
+  source: string;
+  status: string;
+}
+
+export type ClaudeJsonServers = {
+  user?: Record<string, Json>;
+  local?: Record<string, Json>;
+  instructions?: string;
+  /** Claude Code's marketplaces and installs on the remote host; absent for other agents. */
+  plugins?: PluginState;
+};
 
 /**
  * Reads the remote home directory, copies remote-server.mjs to ~/.cache/remote-coding-tool-cli on the remote host, named by
@@ -229,7 +245,7 @@ export async function syncContext(r: Remote) {
     readJson(join(mirror, ".claude", "settings.local.json")),
   ];
   const outputStyle = layers.findLast((s) => typeof s.outputStyle === "string")?.outputStyle;
-  const installed = installedPlugins();
+  const installed = installedPlugins(mirror);
   // Language servers would run on the client against the mirror, which holds no code.
   const lsp = Object.keys(installed).filter((key) => hasLsp(installed[key]));
   const enabledPlugins = Object.assign(
@@ -238,17 +254,88 @@ export async function syncContext(r: Remote) {
     // Off in remote sessions, whatever the settings say.
     Object.fromEntries([...CONFLICTING_PLUGINS, ...lsp].map((p) => [p, false])),
   ) as Record<string, boolean>;
-  // Plugins load from the client's installs only: one the remote settings turn on that is not installed here is missing.
-  const remoteOn = Object.assign({}, ...layers.slice(1).map((s) => s.enabledPlugins ?? {})) as Record<string, boolean>;
-  // Built-in plugins ship inside Claude Code and are never in the installs file.
-  const missing = Object.keys(remoteOn).filter(
-    (key) => enabledPlugins[key] === true && !installed[key] && !key.endsWith("@builtin"),
+  // Where each enabled plugin's files come from: this machine's install, or the remote host's, copied into the store
+  // once a person approved it. A plugin from the remote loads with --plugin-dir, as <name>@inline.
+  const state = claudeJson.plugins ?? { marketplaces: {}, installs: {} };
+  const resolved = resolvePlugins(
+    { "client-user": layers[0], user: remoteUser, project: layers[2], local: layers[3] },
+    clientInstalls(mirror),
+    state.installs,
   );
-  const notices = missing.length
-    ? [
-        `plugins enabled on ${r.host} but not installed on this machine, so they do not load: ${missing.join(", ")}. Install one with: claude plugin install <plugin>@<marketplace> (add its marketplace first with /plugin marketplace add).`,
-      ]
-    : [];
+  const fromRemote: { key: string; root: string; always: true }[] = [];
+  const missing: string[] = [];
+  const pending: Pending[] = [];
+  const failed: string[] = [];
+  const otherVersion: string[] = [];
+  // What happens to each plugin the settings name, for claude-remote plugins status.
+  const report: PluginReportRow[] = [];
+  for (const p of resolved) {
+    const row = (status: string) => report.push({ key: p.key, layer: p.layer, source: p.source, status });
+    if (!p.enabled) {
+      row("off in settings");
+      continue;
+    }
+    if (enabledPlugins[p.key] !== true) {
+      row(CONFLICTING_PLUGINS.includes(p.key) ? "off: clashes with the Remote files pane" : "off: language server");
+      continue;
+    }
+    if (p.versionMismatch) otherVersion.push(p.key);
+    if (p.source === "builtin") {
+      row("loads: built into Claude Code");
+      continue;
+    }
+    if (p.source === "client") {
+      row(
+        p.versionMismatch
+          ? `loads: this machine's install, another version than ${r.host}'s`
+          : "loads: this machine's install",
+      );
+      continue;
+    }
+    // Claude Code installs an enabled plugin at user scope, without asking, when the client knows its marketplace. Off
+    // here, so remote settings never install code on the client; a copy from the remote loads as <name>@inline instead.
+    enabledPlugins[p.key] = false;
+    if (p.source === "missing" || !p.remote) {
+      // A plugin only this machine's user settings turn on is the user's own business, as in a plain session.
+      if (p.layer !== "client-user") missing.push(p.key);
+      row("does not load: installed neither here nor there");
+      continue;
+    }
+    const marketplace = state.marketplaces[p.key.slice(p.key.lastIndexOf("@") + 1)]?.source;
+    const item = { key: p.key, revision: revision(p.remote), marketplace, host: r.host, scope: p.remote.scope };
+    if (!isApproved(item)) {
+      pending.push(item);
+      row(`does not load: waits for approval (${item.revision})`);
+      continue;
+    }
+    const dest = storePath(p.key, item.revision);
+    try {
+      await fetchPlugin(r.host, p.remote, dest);
+    } catch (e) {
+      failed.push(`${p.key}: ${(e as Error).message}`);
+      row("does not load: copy failed");
+      continue;
+    }
+    // Language servers would run on the client against the mirror, which holds no code.
+    if (hasLsp(dest)) {
+      row("off: language server");
+      continue;
+    }
+    fromRemote.push({ key: p.key, root: dest, always: true });
+    row(`loads: copy from ${r.host} (${item.revision})`);
+  }
+  const notices = [
+    missing.length
+      ? `plugins enabled on ${r.host} that neither this machine nor ${r.host} has installed, so they do not load: ${missing.join(", ")}. Install one with: claude plugin install <plugin>@<marketplace> (add its marketplace first with /plugin marketplace add).`
+      : "",
+    pending.length
+      ? `plugins enabled on ${r.host} that are not approved on this machine yet, so they do not load: ${pending.map((p) => `${p.key} (${p.revision})`).join(", ")}. Plugins run code here. Review and approve them with: claude-remote plugins trust ${r.host} ${r.root}`
+      : "",
+    failed.length ? `plugins that could not be copied from ${r.host}, so they do not load: ${failed.join("; ")}` : "",
+    otherVersion.length
+      ? `plugins that load in this machine's version, because the one on ${r.host} is not in its plugin cache: ${otherVersion.join(", ")}`
+      : "",
+  ].filter(Boolean);
   writeFileSync(
     settings,
     JSON.stringify(
@@ -289,7 +376,12 @@ export async function syncContext(r: Remote) {
   servers.harness = harness.local;
   servers.fs = harness.fs;
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: servers }, null, 2));
-  const plugin = remotePlugins(r, plugins, enabledPlugins);
+  const plugin = remotePlugins(r, plugins, [
+    ...Object.entries(installed)
+      .filter(([key]) => enabledPlugins[key] === true)
+      .map(([key, root]) => ({ key, root })),
+    ...fromRemote,
+  ]);
   return {
     mirror,
     mcpConfig,
@@ -302,6 +394,12 @@ export async function syncContext(r: Remote) {
     instructions: claudeJson.instructions ?? "",
     warnings: warnings.filter(Boolean).join("\n"),
     notices,
+    /** Plugins from the remote host that wait for approval: claude-remote plugins trust. */
+    pending,
+    /** Every plugin the settings name and what happens to it: claude-remote plugins status. */
+    pluginReport: report,
+    /** The remote host's marketplaces and plugin installs for this project, for the plugin sync (docs/plugin-sync.md). */
+    remotePluginState: claudeJson.plugins ?? { marketplaces: {}, installs: {} },
     pluginDirs: plugin.pluginDirs,
     forwards: [...new Set([...forwards, ...plugin.forwards])],
   };

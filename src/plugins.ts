@@ -1,6 +1,6 @@
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { type Remote, sshStdio } from "./remote.ts";
 
 type Json = Record<string, unknown>;
@@ -43,18 +43,54 @@ function mcpDeclaration(root: string): { file: string; json: Json; servers: Reco
   return { file, json, servers: (json.mcpServers ?? json) as Record<string, Server> };
 }
 
-/** The client's user-scope plugin installs, by plugin@marketplace key: the ones a session in the mirror loads. */
-export function installedPlugins(): Record<string, string> {
+/** A path in a form that compares equal for the same directory; Windows paths ignore case. */
+export const pathKey = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+
+/** One install of a plugin on the client whose files are on disk. */
+export interface ClientInstall {
+  scope: string;
+  root: string;
+  version?: string;
+  gitCommitSha?: string;
+}
+
+/**
+ * The client's plugin installs, by plugin@marketplace key: user scope, plus project and local scope installs made for
+ * projectDir, since Claude Code loads those too in a session there. Most specific first: local, project, user.
+ */
+export function clientInstalls(projectDir?: string): Record<string, ClientInstall[]> {
   const installed = (readJson(join(configDir(), "plugins", "installed_plugins.json"))?.plugins ?? {}) as Record<
     string,
-    { scope?: string; installPath?: string }[]
+    { scope?: string; installPath?: string; projectPath?: string; version?: string; gitCommitSha?: string }[]
   >;
-  const roots: Record<string, string> = {};
+  const dir = projectDir === undefined ? undefined : pathKey(projectDir);
+  const out: Record<string, ClientInstall[]> = {};
   for (const [key, installs] of Object.entries(installed)) {
-    const root = installs.find((i) => i.scope === "user")?.installPath;
-    if (root && existsSync(root)) roots[key] = root;
+    const mine = installs
+      .filter(
+        (i) =>
+          i.installPath &&
+          existsSync(i.installPath) &&
+          (i.scope === "user" || (dir !== undefined && i.projectPath !== undefined && pathKey(i.projectPath) === dir)),
+      )
+      .map((i) => ({
+        scope: i.scope ?? "user",
+        root: i.installPath as string,
+        ...(i.version ? { version: i.version } : {}),
+        ...(i.gitCommitSha ? { gitCommitSha: i.gitCommitSha } : {}),
+      }))
+      .sort((a, b) => SCOPE_RANK[a.scope] - SCOPE_RANK[b.scope]);
+    if (mine.length) out[key] = mine;
   }
-  return roots;
+  return out;
+}
+
+/** Install scopes, most specific first. */
+export const SCOPE_RANK: Record<string, number> = { local: 0, project: 1, user: 2 };
+
+/** The root of each installed plugin the client loads in projectDir, by plugin@marketplace key. */
+export function installedPlugins(projectDir?: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(clientInstalls(projectDir)).map(([key, [first]]) => [key, first.root]));
 }
 
 /** Whether a plugin runs language servers: lspServers in its manifest, or a .lsp.json at its root. */
@@ -66,23 +102,26 @@ export function hasLsp(root: string): boolean {
 }
 
 /**
- * Makes installed plugins' MCP servers reach the remote host. A plugin with stdio servers gets a copy in outDir
- * whose servers start over ssh; Claude Code loads it with --plugin-dir in place of the installed one.
- * HTTP servers on localhost are reported as ports to forward over ssh. enabled is the merged enabledPlugins setting.
+ * Makes the MCP servers of the plugins a session loads reach the remote host. A plugin with stdio servers gets a copy in
+ * outDir whose servers start over ssh; Claude Code loads it with --plugin-dir in place of the installed one.
+ * HTTP servers on localhost are reported as ports to forward over ssh. A plugin marked always is not installed on the
+ * client, so it loads with --plugin-dir even when nothing in it changes.
  */
 export function remotePlugins(
   r: Remote,
   outDir: string,
-  enabled: Record<string, boolean>,
+  plugins: { key: string; root: string; always?: boolean }[],
 ): { pluginDirs: string[]; forwards: number[] } {
   rmSync(outDir, { recursive: true, force: true });
   const pluginDirs: string[] = [];
   const forwards = new Set<number>();
 
-  for (const [key, root] of Object.entries(installedPlugins())) {
-    if (enabled[key] !== true) continue;
+  for (const { key, root, always } of plugins) {
     const decl = mcpDeclaration(root);
-    if (!decl) continue;
+    if (!decl) {
+      if (always) pluginDirs.push(root);
+      continue;
+    }
     let rewritten = false;
     for (const [name, server] of Object.entries(decl.servers)) {
       if (typeof server.url === "string") {
@@ -93,7 +132,10 @@ export function remotePlugins(
         rewritten = true;
       }
     }
-    if (!rewritten) continue;
+    if (!rewritten) {
+      if (always) pluginDirs.push(root);
+      continue;
+    }
     const copy = join(outDir, key.split("@")[0]);
     cpSync(root, copy, { recursive: true });
     writeFileSync(join(copy, relative(root, decl.file)), JSON.stringify(decl.json, null, 2));

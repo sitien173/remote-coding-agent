@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { launchAgent, parseCommandLine, resolveRoot } from "./launch.ts";
+import { approve, removeInstalls, staleMirrorInstalls } from "./plugin-store.ts";
 import { setting } from "./remote.ts";
 import { watchStatus } from "./status.ts";
 import { syncContext } from "./sync.ts";
@@ -9,6 +11,9 @@ import { syncContext } from "./sync.ts";
 const USAGE = `Usage:
   claude-remote [ssh-host] [remote-dir] [-- claude-args...]   start Claude Code on a remote project
   claude-remote sync [ssh-host] [remote-dir]                  refresh the local context mirror
+  claude-remote plugins status [ssh-host] [remote-dir]        show which plugins load in a session, and why
+  claude-remote plugins trust [ssh-host] [remote-dir]         review and approve the remote host's plugins
+  claude-remote plugins prune                                 remove install records of mirrors that are gone
 
 ssh-host is a Host from ~/.ssh/config. It defaults to $REMOTE_CODING_HOST.
 remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
@@ -71,10 +76,98 @@ Run dev servers, watchers and jobs that may take longer than 60 minutes in a tmu
 - Project hooks and stdio MCP servers run on ${host}.`;
 }
 
-const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, [
-  "REMOTE_CODING_HOST",
-  "CLAUDE_REMOTE_HOST",
-]);
+const HOST_VARS = ["REMOTE_CODING_HOST", "CLAUDE_REMOTE_HOST"];
+
+/** A y/N question on the terminal. */
+async function confirm(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question(question);
+  rl.close();
+  return /^y(es)?$/i.test(answer.trim());
+}
+
+const LAYER_NAMES: Record<string, (host: string) => string> = {
+  "client-user": () => "your user settings",
+  user: (host) => `${host} user settings`,
+  project: () => "project settings",
+  local: () => "project local settings",
+};
+
+/**
+ * claude-remote plugins status | trust | prune.
+ * status: each plugin the settings name, which settings turned it on or off, and whether it loads and from where.
+ * trust: asks about each plugin from the remote host that no one approved on this machine yet.
+ * prune: removes Claude Code's install records for mirrors that no longer exist, after asking.
+ */
+async function pluginsCommand(argv: string[]): Promise<never> {
+  const [sub, ...rest] = argv;
+  try {
+    if (sub === "prune") {
+      const stale = staleMirrorInstalls();
+      if (!stale.length) {
+        console.log("No install records for missing mirrors.");
+        process.exit(0);
+      }
+      for (const s of stale) console.log(`${s.key}  ${s.scope} scope  ${s.projectPath}  (${s.reason})`);
+      if (!process.stdin.isTTY) {
+        console.error("claude-remote: run this in a terminal to remove them.");
+        process.exit(1);
+      }
+      const ok = await confirm(
+        `\nRemove these ${stale.length} records from Claude Code's installed_plugins.json? A copy of the file is kept. Close other Claude Code sessions first: one that writes the file later can bring them back. [y/N] `,
+      );
+      if (!ok) process.exit(0);
+      console.log(`Removed. The previous file is ${removeInstalls(stale)}`);
+      process.exit(0);
+    }
+    if (sub !== "status" && sub !== "trust") {
+      console.error(USAGE);
+      process.exit(2);
+    }
+    const { host, dir } = parseCommandLine(rest, USAGE, HOST_VARS);
+    const root = await resolveRoot(host, dir);
+    const { pending, notices, pluginReport } = await syncContext({ host, root });
+
+    if (sub === "status") {
+      if (!pluginReport.length) console.log(`No settings for ${host}:${root} name a plugin.`);
+      const rows = pluginReport.map((p) => [p.key, LAYER_NAMES[p.layer]?.(host) ?? p.layer, p.status]);
+      const width = (i: number) => Math.max(...rows.map((r) => r[i].length), 0);
+      for (const r of rows) console.log(`${r[0].padEnd(width(0))}  ${r[1].padEnd(width(1))}  ${r[2]}`);
+      if (pending.length) console.log(`\nApprove waiting plugins with: claude-remote plugins trust ${host} ${root}`);
+      process.exit(0);
+    }
+
+    for (const notice of notices.filter((n) => !n.includes("plugins trust"))) console.error(`claude-remote: ${notice}`);
+    if (!pending.length) {
+      console.log(`No plugins from ${host}:${root} wait for approval.`);
+      process.exit(0);
+    }
+    const describe = (p: (typeof pending)[number]) =>
+      `${p.key}\n  revision:    ${p.revision}\n  from:        ${host}, ${p.scope} scope\n  marketplace: ${JSON.stringify(p.marketplace ?? "unknown")}`;
+    if (!process.stdin.isTTY) {
+      console.log(pending.map(describe).join("\n"));
+      console.error("claude-remote: run this in a terminal to approve them.");
+      process.exit(1);
+    }
+    const approved = [];
+    for (const p of pending) {
+      console.log(`\n${describe(p)}`);
+      if (await confirm("Approve? It runs code on this machine. [y/N] ")) approved.push(p);
+    }
+    approve(approved);
+    console.log(
+      `\nApproved ${approved.length} of ${pending.length}. Approved plugins load in the next claude-remote session.`,
+    );
+    process.exit(0);
+  } catch (e) {
+    console.error(`claude-remote: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+
+if (process.argv[2] === "plugins") await pluginsCommand(process.argv.slice(3));
+
+const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, HOST_VARS);
 
 try {
   const root = await resolveRoot(host, dir);

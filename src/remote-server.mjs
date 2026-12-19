@@ -291,11 +291,78 @@ function configServers(root, agent = "claude") {
   }
 }
 
+/**
+ * @typedef {{ scope: string, version?: string, gitCommitSha?: string, installPath?: string, cached: boolean }} PluginInstall
+ * @typedef {{ marketplaces: Record<string, { source: unknown }>, installs: Record<string, PluginInstall[]> }} PluginState
+ */
+
+/** A directory's real path, or the path itself when it cannot be resolved. @param {string} p */
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/**
+ * A marketplace source without credentials: user info in URLs and request headers stay on this host.
+ * @param {unknown} source @returns {unknown}
+ */
+function withoutSecrets(source) {
+  if (!source || typeof source !== "object") return source;
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (k === "headers") continue;
+    out[k] = typeof v === "string" && /^[a-z][\w+.-]*:\/\/[^/]*@/i.test(v) ? v.replace(/\/\/[^/]*@/, "//") : v;
+  }
+  return out;
+}
+
+/**
+ * Claude Code's plugin state on this host that the project mirror does not carry: the marketplaces added at user scope
+ * (known_marketplaces.json), and the installs a session in root loads: user scope, plus project and local scope for
+ * root. Settings are not here; the mirror copies them.
+ * @param {string} root @returns {PluginState}
+ */
+function pluginState(root) {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME || homedir(), ".claude"), "plugins");
+  /** @param {string} f */
+  const read = (f) => {
+    try {
+      return JSON.parse(readFileSync(join(dir, f), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+  /** @type {PluginState} */
+  const state = { marketplaces: {}, installs: {} };
+  for (const [name, m] of Object.entries(read("known_marketplaces.json")))
+    state.marketplaces[name] = { source: withoutSecrets(m?.source) };
+  const here = real(root);
+  for (const [key, list] of Object.entries(read("installed_plugins.json").plugins ?? {})) {
+    if (!Array.isArray(list)) continue;
+    const mine = list
+      .filter((i) => i?.scope === "user" || (typeof i?.projectPath === "string" && real(i.projectPath) === here))
+      .map(({ scope, version, gitCommitSha, installPath }) => ({
+        scope,
+        ...(version ? { version } : {}),
+        ...(gitCommitSha ? { gitCommitSha } : {}),
+        ...(installPath ? { installPath } : {}),
+        cached: typeof installPath === "string" && existsSync(installPath),
+      }));
+    if (mine.length) state.installs[key] = mine;
+  }
+  return state;
+}
+
 /** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. @param {string} s */
 const expand = (s) => String(s).replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
 
 // list-mcp <root> [agent]: the servers from the agent's user config, for the client's MCP config. A stdio server is
 // listed without its command, args and env, which stay on this host; the client starts it by name with `mcp`.
+// For Claude Code it adds the plugin state (pluginState).
 // mcp <root> <name> [agent]: starts a stdio server from that config, with stdin and stdout passed through.
 if (process.argv[2] === "mcp") {
   const [root, name, agent] = process.argv.slice(3);
@@ -484,7 +551,10 @@ if (process.argv[2] === "list-mcp") {
     );
   const root = process.argv[3];
   const files = root ? renderInstructions(instructions(root, [], agent), agent) : "";
-  process.stdout.write(JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files }));
+  const plugins = agent === "claude" && root ? { plugins: pluginState(root) } : {};
+  process.stdout.write(
+    JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files, ...plugins }),
+  );
 }
 
 /** @type {Record<Agent, string>} */

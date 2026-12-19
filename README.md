@@ -24,7 +24,9 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
    - User-scope and local-scope MCP servers from the remote `~/.claude.json` load too, with Claude Code's precedence: local over the project's `.mcp.json` over user. A stdio server starts by name through `remote-server.mjs` on the remote host, which reads its command and env there and expands `${VAR}` with the remote environment, so neither reaches the client. HTTP and SSE servers keep their URL and headers; a `localhost` URL gets an SSH tunnel.
    - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. Servers that run the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` stay local.
    - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session.
-   - Plugins come from the client's user-scope installs only; the remote host's installed plugins and marketplaces are not read. A plugin that the remote settings enable but the client has not installed does not load, and `claude-remote` names it at launch so you can install it with `claude plugin install`.
+   - Plugins load in Claude Code's scope order: client user, remote user, project, local. A plugin's files come from the client's install (user scope, or project or local scope in the mirror) when it has the remote's version, or the remote has none. Otherwise they are copied from the remote host's plugin cache into `~/.remote-coding-tool-cli/plugins/<marketplace>/<plugin>/<commit>`, once per commit, and load with `--plugin-dir` as `<plugin>@inline`. Such a plugin has its own data directory and saved options, apart from an installed copy.
+   - A plugin from the remote host loads only after you approve it, because plugins run code on the client: `claude-remote` names the waiting plugins at launch, and `claude-remote plugins trust <host> <dir>` shows each one's commit, scope and marketplace source and asks. A new commit, or a marketplace of the same name from another source, asks again. Approvals are in `~/.remote-coding-tool-cli/plugin-trust.json`.
+   - A plugin that the remote settings turn on, but that runs from neither the client's install nor an approved copy, is turned off for the session, because Claude Code would otherwise install it at the client's user scope without asking whenever the client knows its marketplace. `claude-remote` names the missing ones at launch.
    - Plugins with language servers (`lspServers` in `plugin.json`, or a `.lsp.json`) and `filetree` are turned off: they would run on the client against the mirror, which holds no code.
 4. Starts `claude` in the mirror with:
    - a local stdio MCP server named `remote`, whose tools run over SSH;
@@ -142,6 +144,9 @@ claude-remote devbox ~/projects/api              # interactive session
 claude-remote devbox ~/projects/api -- --model opus -c
 claude-remote devbox ~/projects/api -- -p "run the tests"
 claude-remote sync devbox ~/projects/api         # refresh the mirror only
+claude-remote plugins status devbox ~/projects/api  # which plugins load, which settings decided, and why
+claude-remote plugins trust devbox ~/projects/api   # review and approve the remote host's plugins
+claude-remote plugins prune                         # remove install records of mirrors that are gone
 ```
 
 Arguments after `--` go to `claude` unchanged. With `REMOTE_CODING_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
@@ -164,11 +169,13 @@ When `.claude/` or `.mcp.json` change on the remote machine (for instruction fil
 | `REMOTE_CODING_CLAUDE` | `claude` | Claude Code executable. |
 | `REMOTE_CODING_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
 
-Each variable is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-tool-cli`; an old `~/.claude-remote` directory is no longer used and can be deleted.
+Each variable is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-tool-cli`; an old `~/.claude-remote` directory is no longer used and can be deleted. Plugins installed while in an old mirror leave records in Claude Code's `installed_plugins.json`; `claude-remote plugins prune` lists them, and those of mirrors that are gone, and removes them after asking, keeping a copy of the file.
 
 On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
 
 ## Security
+
+Plugins copied from the remote host run on the client: their hooks, MCP servers that use the plugin's own files, and mods. None loads before you approve its exact commit with `claude-remote plugins trust`.
 
 There is no command policy. Claude can run any command the SSH account can run on the remote machine. Use an account without root or sudo rights, on machines you control.
 

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { approve, removeInstalls, staleMirrorInstalls, storePath } from "../src/plugin-store.ts";
 import { watchStatus } from "../src/status.ts";
 import { syncContext } from "../src/sync.ts";
 
@@ -255,7 +256,7 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
     }
     return [{ scope: "user", installPath: dir }];
   };
-  const plugins = {
+  const plugins: Record<string, { scope: string; installPath: string; projectPath?: string }[]> = {
     "remote-one@m": plugin("remote-one", {
       ".claude-plugin/plugin.json": { name: "remote-one", mcpServers: "./servers.json" },
       "servers.json": { mcpServers: { tool: { command: "echo", args: ["from remote"], timeout: 600 } } },
@@ -289,7 +290,10 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.equal(flagged["filetree@claude-code-filetree"], false);
   // Language servers would read the mirror, so LSP plugins are off.
   assert.equal(flagged["ts-lsp@m"], false);
-  // Enabled remotely but installed only there: reported, not loaded.
+  // Enabled remotely but installed only there: reported, and off, so Claude Code does not install it on the client.
+  assert.equal(flagged["ghost@m"], false);
+  assert.equal(flagged["web@m"], true);
+  assert.equal(flagged["core@builtin"], true);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /ghost@m/);
   assert.doesNotMatch(notices[0], /gone@m|web@m|local@m|core@builtin/);
@@ -303,6 +307,220 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.equal(spawnSync(server.command, server.args, { encoding: "utf8" }).stdout, "from remote\n");
   const installed = JSON.parse(readFileSync(join(config, "plugins/cache/remote-one/servers.json"), "utf8"));
   assert.equal(installed.mcpServers.tool.command, "echo");
+
+  // A project-scope install made for the mirror loads there too, so it stays on; one for another directory does not.
+  const { mirror } = await syncContext({ host: "fake", root: project });
+  const forDir = (scope: string, projectPath: string) => [
+    { ...plugin("ghost", { ".claude-plugin/plugin.json": { name: "ghost" } })[0], scope, projectPath },
+  ];
+  // Claude Code records Windows paths in any case.
+  plugins["ghost@m"] = forDir("project", process.platform === "win32" ? mirror.toUpperCase() : mirror);
+  plugins["elsewhere@m"] = forDir("local", join(mirror, "..", "other"));
+  writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
+  writeFileSync(
+    join(project, ".claude/settings.json"),
+    JSON.stringify({ enabledPlugins: { ...projectSettings.enabledPlugins, "elsewhere@m": true } }),
+  );
+  const again = await syncContext({ host: "fake", root: project });
+  const flaggedAgain = JSON.parse(readFileSync(again.settings, "utf8")).enabledPlugins;
+  assert.equal(flaggedAgain["ghost@m"], true);
+  assert.equal(flaggedAgain["elsewhere@m"], false);
+  assert.match(again.notices[0], /elsewhere@m/);
+  assert.doesNotMatch(again.notices[0], /ghost@m/);
+});
+
+test("syncContext reads the remote marketplaces and the installs for this project, without credentials", async () => {
+  // The fake ssh runs on this machine, so the remote Claude Code config is the test's CLAUDE_CONFIG_DIR.
+  const pluginsDir = join(env.CLAUDE_CONFIG_DIR, "plugins");
+  mkdirSync(join(pluginsDir, "cache", "kept"), { recursive: true });
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-state-")));
+  const install = (scope: string, installPath: string, projectPath?: string) => ({
+    scope,
+    installPath,
+    version: "1.0.0",
+    gitCommitSha: "abc",
+    installedAt: "2026-01-01T00:00:00.000Z",
+    ...(projectPath ? { projectPath } : {}),
+  });
+  writeFileSync(
+    join(pluginsDir, "known_marketplaces.json"),
+    JSON.stringify({
+      pub: { source: { source: "github", repo: "o/r" }, installLocation: "/remote/path", lastUpdated: "x" },
+      priv: { source: { source: "git", url: "https://user:tok3n@git.example.com/r.git" } },
+      hdr: {
+        source: { source: "url", url: "https://example.com/m.json", headers: { Authorization: "Bearer s3cret" } },
+      },
+    }),
+  );
+  writeFileSync(
+    join(pluginsDir, "installed_plugins.json"),
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        "kept@pub": [install("user", join(pluginsDir, "cache", "kept"))],
+        "proj@pub": [install("project", join(pluginsDir, "cache", "gone"), project)],
+        "other@pub": [install("local", join(pluginsDir, "cache", "kept"), join(project, "..", "elsewhere"))],
+      },
+    }),
+  );
+  const { remotePluginState: state } = await syncContext({ host: "fake", root: project });
+  assert.deepEqual(state.marketplaces.pub, { source: { source: "github", repo: "o/r" } });
+  assert.deepEqual(state.marketplaces.priv, { source: { source: "git", url: "https://git.example.com/r.git" } });
+  assert.deepEqual(state.marketplaces.hdr, { source: { source: "url", url: "https://example.com/m.json" } });
+  assert.doesNotMatch(JSON.stringify(state), /tok3n|s3cret|installedAt/);
+  assert.equal(state.installs["kept@pub"][0].cached, true);
+  assert.equal(state.installs["kept@pub"][0].gitCommitSha, "abc");
+  assert.deepEqual(
+    state.installs["proj@pub"].map((i) => [i.scope, i.cached]),
+    [["project", false]],
+  );
+  assert.equal(state.installs["other@pub"], undefined);
+  // Other agents get no plugin state.
+  const codex = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "../src/remote-server.mjs"), "list-mcp", project, "codex"],
+    {
+      encoding: "utf8",
+    },
+  );
+  assert.equal(JSON.parse(codex.stdout).plugins, undefined);
+  rmSync(join(pluginsDir, "known_marketplaces.json"));
+});
+
+test("syncContext loads approved plugins from the remote host's cache and holds back the rest", async () => {
+  const pluginsDir = join(env.CLAUDE_CONFIG_DIR, "plugins");
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-fetch-")));
+  const cached = (name: string, files: Record<string, unknown>) => {
+    const dir = fwd(join(pluginsDir, "remote-cache", name));
+    for (const [f, content] of Object.entries(files)) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      writeFileSync(join(dir, f), typeof content === "string" ? content : JSON.stringify(content));
+    }
+    return dir;
+  };
+  const served = cached("served", {
+    ".claude-plugin/plugin.json": { name: "served" },
+    ".mcp.json": { mcpServers: { tool: { command: "echo", args: ["from remote"] } } },
+  });
+  const skilled = cached("skilled", {
+    ".claude-plugin/plugin.json": { name: "skilled" },
+    "skills/s/SKILL.md": "skill",
+  });
+  const lsp = cached("lsp", { ".claude-plugin/plugin.json": { name: "lsp", lspServers: { x: { command: "x" } } } });
+  // Project-scope installs on the "remote" for this project: this machine's sessions in the mirror do not see them.
+  const remoteState = (sha: string, repo: string) => {
+    const at = (installPath: string) => [
+      { scope: "project", projectPath: project, installPath, version: "1.0.0", gitCommitSha: sha },
+    ];
+    writeFileSync(
+      join(pluginsDir, "installed_plugins.json"),
+      JSON.stringify({ version: 2, plugins: { "served@m": at(served), "skilled@m": at(skilled), "lsp@m": at(lsp) } }),
+    );
+    writeFileSync(
+      join(pluginsDir, "known_marketplaces.json"),
+      JSON.stringify({ m: { source: { source: "github", repo } } }),
+    );
+  };
+  remoteState("c1", "o/r");
+  mkdirSync(join(project, ".claude"));
+  writeFileSync(
+    join(project, ".claude/settings.json"),
+    JSON.stringify({ enabledPlugins: { "served@m": true, "skilled@m": true, "lsp@m": true } }),
+  );
+  const keys = ["lsp@m", "served@m", "skilled@m"];
+  const flagsOf = (s: { settings: string }) => JSON.parse(readFileSync(s.settings, "utf8")).enabledPlugins;
+
+  // Not approved: nothing is copied or loaded, and Claude Code must not install them either.
+  const first = await syncContext({ host: "fake", root: project });
+  assert.deepEqual(first.pending.map((p) => p.key).sort(), keys);
+  assert.deepEqual(first.pending[0].marketplace, { source: "github", repo: "o/r" });
+  assert.match(first.notices.join("\n"), /claude-remote plugins trust fake /);
+  assert.deepEqual(
+    keys.map((k) => flagsOf(first)[k]),
+    [false, false, false],
+  );
+  assert.deepEqual(first.pluginDirs, []);
+  assert.ok(!existsSync(storePath("skilled@m", "c1")));
+
+  // Approved: copied into the store and loaded with --plugin-dir; their plugin@marketplace keys stay off.
+  approve(first.pending);
+  const second = await syncContext({ host: "fake", root: project });
+  assert.deepEqual(second.pending, []);
+  assert.deepEqual(
+    keys.map((k) => flagsOf(second)[k]),
+    [false, false, false],
+  );
+  assert.ok(second.pluginDirs.includes(storePath("skilled@m", "c1")));
+  assert.ok(existsSync(join(storePath("skilled@m", "c1"), "skills/s/SKILL.md")));
+  const copy = second.pluginDirs.find((d) => d.endsWith("served"));
+  assert.ok(copy);
+  const server = JSON.parse(readFileSync(join(copy, ".mcp.json"), "utf8")).mcpServers.tool;
+  assert.equal(spawnSync(server.command, server.args, { encoding: "utf8" }).stdout, "from remote\n");
+  // Language servers would read the mirror: copied, but not loaded.
+  assert.ok(!second.pluginDirs.includes(storePath("lsp@m", "c1")));
+  const statusOf = (s: { pluginReport: { key: string; layer: string; status: string }[] }) =>
+    Object.fromEntries(s.pluginReport.map((p) => [p.key, `${p.layer}: ${p.status}`]));
+  assert.deepEqual(statusOf(first)["served@m"], "project: does not load: waits for approval (c1)");
+  // Earlier tests leave plugins in this machine's user settings; only this test's three matter here.
+  const mine = (s: Record<string, string>) => Object.fromEntries(keys.map((k) => [k, s[k]]));
+  assert.deepEqual(mine(statusOf(second)), {
+    "served@m": "project: loads: copy from fake (c1)",
+    "skilled@m": "project: loads: copy from fake (c1)",
+    "lsp@m": "project: off: language server",
+  });
+
+  // A new commit, or the same marketplace name from another source, asks again.
+  remoteState("c2", "o/r");
+  assert.deepEqual(
+    (await syncContext({ host: "fake", root: project })).pending.map((p) => p.revision),
+    ["c2", "c2", "c2"],
+  );
+  remoteState("c1", "someone-else/r");
+  assert.equal((await syncContext({ host: "fake", root: project })).pending.length, 3);
+  rmSync(join(pluginsDir, "known_marketplaces.json"));
+});
+
+test("prune finds install records of mirrors that are gone, and removes only those", () => {
+  const file = join(env.CLAUDE_CONFIG_DIR, "plugins", "installed_plugins.json");
+  const here = join(env.CLAUDE_REMOTE_HOME, "fake_here");
+  mkdirSync(here, { recursive: true });
+  const rec = (scope: string, projectPath?: string) => ({
+    scope,
+    installPath: "/x",
+    ...(projectPath ? { projectPath } : {}),
+  });
+  const legacy = join(homedir(), ".claude-remote", "old_mirror");
+  const gone = join(env.CLAUDE_REMOTE_HOME, "fake_gone");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        "a@m": [rec("user"), rec("project", legacy), rec("local", gone), rec("project", here)],
+        "b@m": [rec("project", legacy)],
+        // Another project's install, even one that is gone, is not this tool's business.
+        "c@m": [rec("project", join(tmpdir(), "someone-elses-project-that-is-gone"))],
+      },
+    }),
+  );
+  const stale = staleMirrorInstalls();
+  assert.deepEqual(
+    stale.map((s) => [s.key, s.scope, s.reason]),
+    [
+      ["a@m", "project", "old ~/.claude-remote mirror"],
+      ["a@m", "local", "mirror no longer exists"],
+      ["b@m", "project", "old ~/.claude-remote mirror"],
+    ],
+  );
+  const before = readFileSync(file, "utf8");
+  const backup = removeInstalls(stale);
+  assert.equal(readFileSync(backup, "utf8"), before);
+  const after = JSON.parse(readFileSync(file, "utf8")).plugins;
+  assert.deepEqual(after["a@m"], [rec("user"), rec("project", here)]);
+  assert.equal(after["b@m"], undefined);
+  assert.equal(after["c@m"].length, 1);
+  assert.deepEqual(staleMirrorInstalls(), []);
+  rmSync(backup);
 });
 
 test("syncContext brings the remote user's skills, agents, commands, styles, plugins and hooks", async () => {
@@ -323,11 +541,17 @@ test("syncContext brings the remote user's skills, agents, commands, styles, plu
   writeFileSync(join(home, ".claude/history.jsonl"), "private\n");
   const hook = 'printf %s "$CLAUDE_PROJECT_DIR" > user-hook.txt';
   const userSettings = {
-    enabledPlugins: { "user-plugin@m": true },
+    enabledPlugins: { "user-plugin@m": true, "not-here@m": true },
     outputStyle: "terse",
     hooks: { SessionStart: [{ hooks: [{ type: "command", command: hook }] }] },
   };
   writeFileSync(join(home, ".claude/settings.json"), JSON.stringify(userSettings));
+  const userPlugin = join(env.CLAUDE_CONFIG_DIR, "plugins", "cache", "user-plugin");
+  mkdirSync(userPlugin, { recursive: true });
+  writeFileSync(
+    join(env.CLAUDE_CONFIG_DIR, "plugins", "installed_plugins.json"),
+    JSON.stringify({ version: 2, plugins: { "user-plugin@m": [{ scope: "user", installPath: userPlugin }] } }),
+  );
 
   const project = fwd(mkdtempSync(join(tmpdir(), "crh-user-")));
   mkdirSync(join(project, ".claude/output-styles"), { recursive: true });
@@ -348,6 +572,7 @@ test("syncContext brings the remote user's skills, agents, commands, styles, plu
 
   const flags = JSON.parse(readFileSync(settings, "utf8"));
   assert.equal(flags.enabledPlugins["user-plugin@m"], true);
+  assert.equal(flags.enabledPlugins["not-here@m"], false);
   assert.equal(flags.outputStyle, "terse");
   const command = flags.hooks.SessionStart[0].hooks[0].command;
   assert.equal(spawnSync("bash", ["-c", command], { input: "{}" }).status, 0);
