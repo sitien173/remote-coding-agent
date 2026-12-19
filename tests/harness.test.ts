@@ -361,6 +361,68 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.doesNotMatch(again.notices.join("\n"), /local@m: own/);
 });
 
+test("plugin MCP URLs that name a plugin option get their localhost port forwarded", async () => {
+  const config = env.CLAUDE_CONFIG_DIR;
+  const userSettingsFile = join(config, "settings.json");
+  const saved = readFileSync(userSettingsFile, "utf8");
+  const plugin = (name: string, files: Record<string, unknown>) => {
+    const dir = join(config, "plugins", "cache", "opts", name);
+    for (const [file, json] of Object.entries(files)) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(json));
+    }
+    return [{ scope: "user", installPath: dir }];
+  };
+  const manifest = (name: string, url: string) => ({ name, userConfig: { url: { type: "string", default: url } } });
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal plugin option placeholder
+  const fromOption = "${user_config.url}";
+  writeFileSync(
+    join(config, "plugins", "installed_plugins.json"),
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        // Like refract: a stdio server too, so it loads with --plugin-dir, as chan@inline.
+        "chan@m": plugin("chan", {
+          ".claude-plugin/plugin.json": manifest("chan", "http://127.0.0.1:9000/mcp"),
+          ".mcp.json": { mcpServers: { web: { type: "http", url: fromOption }, relay: { command: "echo" } } },
+        }),
+        "plain@m": plugin("plain", {
+          ".claude-plugin/plugin.json": manifest("plain", "http://localhost:9922/mcp"),
+          ".mcp.json": { mcpServers: { web: { type: "http", url: fromOption } } },
+        }),
+        "unset@m": plugin("unset", {
+          ".claude-plugin/plugin.json": { name: "unset" },
+          ".mcp.json": { mcpServers: { web: { type: "http", url: fromOption } } },
+        }),
+      },
+    }),
+  );
+  writeFileSync(
+    userSettingsFile,
+    JSON.stringify({
+      enabledPlugins: { "chan@m": true, "plain@m": true, "unset@m": true },
+      // Options apply by the id the plugin loads under; chan@m's own id is not it.
+      pluginConfigs: {
+        "chan@inline": { options: { url: "http://127.0.0.1:9911" } },
+        "chan@m": { options: { url: "http://127.0.0.1:9999" } },
+      },
+    }),
+  );
+  const project = fwd(mkdtempSync(join(tmpdir(), "crh-opts-")));
+  mkdirSync(join(project, ".claude"));
+  // The project's local settings outrank the plugin's default.
+  writeFileSync(
+    join(project, ".claude/settings.local.json"),
+    JSON.stringify({ pluginConfigs: { "plain@m": { options: { url: "http://127.0.0.1:9933/mcp" } } } }),
+  );
+  try {
+    const { forwards } = await syncContext({ host: "fake", root: project });
+    assert.deepEqual([...forwards].sort(), [9911, 9933]);
+  } finally {
+    writeFileSync(userSettingsFile, saved);
+  }
+});
+
 test("syncContext reads the remote marketplaces and the installs for this project, without credentials", async () => {
   // The fake ssh runs on this machine, so the remote Claude Code config is the test's CLAUDE_CONFIG_DIR.
   const pluginsDir = join(env.CLAUDE_CONFIG_DIR, "plugins");

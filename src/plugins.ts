@@ -21,11 +21,19 @@ const readJson = (file: string): Json | undefined =>
   existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Json) : undefined;
 
 /** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. */
-const expand = (s: string) => s.replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
+/** Plus ${user_config.KEY} from a plugin's options, as Claude Code expands it in a plugin's MCP config. */
+const expand = (s: string, options: Record<string, unknown> = {}) =>
+  s
+    .replace(/\$\{user_config\.([\w-]+)\}/g, (_, k) => String(options[k] ?? ""))
+    .replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
 
-/** The port of an MCP URL on localhost, which needs forwarding to reach the server on the remote host. */
-export function localPort(raw: string): number | undefined {
-  const url = URL.canParse(expand(raw)) ? new URL(expand(raw)) : undefined;
+/**
+ * The port of an MCP URL on localhost, which needs forwarding to reach the server on the remote host. options are the
+ * plugin's option values, for a URL that names one.
+ */
+export function localPort(raw: string, options?: Record<string, unknown>): number | undefined {
+  const s = expand(raw, options);
+  const url = URL.canParse(s) ? new URL(s) : undefined;
   return url && LOCAL_HOSTS.has(url.hostname) && url.port ? Number(url.port) : undefined;
 }
 
@@ -111,6 +119,15 @@ export interface SessionPlugin {
   remoteData?: string;
 }
 
+/** A plugin's option defaults, from the userConfig of its manifest. */
+export function optionDefaults(root: string): Record<string, unknown> {
+  const declared = (readJson(join(root, ".claude-plugin", "plugin.json"))?.userConfig ?? {}) as Record<
+    string,
+    { default?: unknown }
+  >;
+  return Object.fromEntries(Object.entries(declared).map(([k, v]) => [k, v?.default]));
+}
+
 /**
  * Makes the MCP servers of the plugins a session loads reach the remote host. A plugin with stdio servers gets a copy in
  * outDir whose servers start over ssh; Claude Code loads it with --plugin-dir in place of the installed one.
@@ -122,6 +139,8 @@ export function remotePlugins(
   r: Remote,
   outDir: string,
   plugins: SessionPlugin[],
+  /** A plugin's option values by the id it loads under: <name>@inline for one loaded with --plugin-dir. */
+  optionsOf: (id: string, root: string) => Record<string, unknown> = (_, root) => optionDefaults(root),
 ): { pluginDirs: string[]; forwards: number[]; localServers: string[] } {
   rmSync(outDir, { recursive: true, force: true });
   const pluginDirs: string[] = [];
@@ -135,10 +154,10 @@ export function remotePlugins(
       continue;
     }
     let rewritten = false;
+    const urls: string[] = [];
     for (const [name, server] of Object.entries(decl.servers)) {
       if (typeof server.url === "string") {
-        const port = localPort(server.url);
-        if (port) forwards.add(port);
+        urls.push(server.url);
       } else if (server.command && !USES_PLUGIN_FILES.test(JSON.stringify([server.command, server.args, server.env]))) {
         decl.servers[name] = sshStdio(r, { ...server, command: server.command }) as Server;
         rewritten = true;
@@ -150,6 +169,13 @@ export function remotePlugins(
       } else if (server.command) {
         localServers.push(`${key}: ${name}`);
       }
+    }
+    // A plugin loaded with --plugin-dir has the id <name>@inline, and Claude Code fills its URLs from that id's options.
+    const name = key.includes("@") ? key.slice(0, key.lastIndexOf("@")) : key;
+    const options = optionsOf(always || rewritten ? `${name}@inline` : key, root);
+    for (const url of urls) {
+      const port = localPort(url, options);
+      if (port) forwards.add(port);
     }
     if (!rewritten) {
       if (always) pluginDirs.push(root);

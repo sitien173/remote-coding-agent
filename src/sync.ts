@@ -5,7 +5,15 @@ import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { fetchPlugin, isApproved, type Pending, revision, storePath } from "./plugin-store.ts";
 import { resolvePlugins } from "./plugin-sync.ts";
-import { clientInstalls, configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
+import {
+  clientInstalls,
+  configDir,
+  hasLsp,
+  installedPlugins,
+  localPort,
+  optionDefaults,
+  remotePlugins,
+} from "./plugins.ts";
 import { login, q, type Remote, run, setting, sshArgv, sshStdio } from "./remote.ts";
 import type { Agent, PluginState } from "./remote-server.mjs";
 
@@ -391,6 +399,15 @@ export async function syncContext(r: Remote) {
         .map(([key, root]) => ({ key, root })),
       ...fromRemote,
     ].map((p) => ({ ...p, ...onRemote(p.key) })),
+    // Option values as Claude Code applies them in the mirror: defaults, then this machine's user settings, the project's
+    // and the project's local settings. Sensitive options are kept elsewhere and are not needed here.
+    (id, root) =>
+      Object.assign(
+        optionDefaults(root),
+        ...[layers[0], layers[2], layers[3]].map(
+          (s) => ((s.pluginConfigs as Record<string, { options?: Json }> | undefined)?.[id]?.options ?? {}) as Json,
+        ),
+      ),
   );
   if (plugin.localServers.length)
     notices.push(
