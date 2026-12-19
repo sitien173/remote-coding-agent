@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,8 @@ import { parseCommandLine } from "../src/launch.ts";
 import { setting } from "../src/remote.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
-const tmp = (name: string) => fwd(mkdtempSync(join(tmpdir(), name)));
+// realpath gives the long form of a Windows 8.3 temp path (C:/Users/RUNNER~1), as the code under test reports it.
+const tmp = (name: string) => fwd(realpathSync.native(mkdtempSync(join(tmpdir(), name))));
 const fakeHome = tmp("crh-agents-home-");
 const env = {
   REMOTE_CODING_HOME: tmp("crh-agents-mirrors-"),
