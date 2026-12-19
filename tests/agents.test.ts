@@ -442,7 +442,14 @@ test("syncCodex registers the remote's personal and project Codex agents as sess
   }
 });
 
-test("parseCommandLine reads --yolo and --print before -- and passes the rest to the agent", () => {
+test("parseCommandLine reads --yolo and --print before -- and passes the rest to the agent", (t) => {
+  // The shell running the tests may have REMOTE_CODING_YOLO set; start without it.
+  const saved = process.env.REMOTE_CODING_YOLO;
+  delete process.env.REMOTE_CODING_YOLO;
+  t.after(() => {
+    if (saved === undefined) delete process.env.REMOTE_CODING_YOLO;
+    else process.env.REMOTE_CODING_YOLO = saved;
+  });
   const a = parseCommandLine(["--yolo", "-p", "do it", "h", "/r", "--", "--model", "x"], "usage", []);
   assert.deepEqual(a, { host: "h", dir: "/r", syncOnly: false, extra: ["--model", "x"], yolo: true, print: "do it" });
   const b = parseCommandLine(["sync", "h", "--print=hi"], "usage", []);

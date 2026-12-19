@@ -268,6 +268,19 @@ pnpm run verify   # tsc, biome, node --test
 
 Tests use `tests/fake-ssh.mjs`, which runs the "remote" command locally with bash, so no SSH server is needed.
 
+CI (`.github/workflows/ci.yml`) runs `check`, `lint` and `test` on Ubuntu and Windows with Node 22 and 24 for every push to `main` and every pull request.
+
+## Releasing
+
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it runs CI, checks that the tag matches the `version` in `package.json`, and creates a GitHub release with generated notes and `.tar.gz` and `.zip` source archives plus `SHA256SUMS.txt`. A tag with a suffix, such as `v0.2.0-rc.1`, makes a prerelease.
+
+```bash
+npm version 0.2.0 -m "Release %s"   # bumps package.json, commits and tags v0.2.0
+git push --follow-tags
+```
+
+A release archive installs like a clone: extract it, then `pnpm install` and `pnpm link --global` in that folder.
+
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
