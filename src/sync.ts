@@ -376,12 +376,26 @@ export async function syncContext(r: Remote) {
   servers.harness = harness.local;
   servers.fs = harness.fs;
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: servers }, null, 2));
-  const plugin = remotePlugins(r, plugins, [
-    ...Object.entries(installed)
-      .filter(([key]) => enabledPlugins[key] === true)
-      .map(([key, root]) => ({ key, root })),
-    ...fromRemote,
-  ]);
+  // Where each plugin's files and data directory are on the remote host, for servers that run the plugin's own files.
+  const onRemote = (key: string) => {
+    const files = resolved.find((p) => p.key === key)?.remoteFiles?.installPath;
+    if (!files || !state.dataDir) return {};
+    return { remoteRoot: files, remoteData: posix.join(state.dataDir, key.replace(/[^\w-]+/g, "-")) };
+  };
+  const plugin = remotePlugins(
+    r,
+    plugins,
+    [
+      ...Object.entries(installed)
+        .filter(([key]) => enabledPlugins[key] === true)
+        .map(([key, root]) => ({ key, root })),
+      ...fromRemote,
+    ].map((p) => ({ ...p, ...onRemote(p.key) })),
+  );
+  if (plugin.localServers.length)
+    notices.push(
+      `plugin MCP servers that run on this machine, not on ${r.host}, because ${r.host} does not have the same version of their plugin installed: ${plugin.localServers.join(", ")}`,
+    );
   return {
     mirror,
     mcpConfig,

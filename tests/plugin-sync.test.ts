@@ -94,6 +94,20 @@ test("installs that cannot be compared count as the same, so the client's loads"
   assert.equal(p.source, "client");
 });
 
+test("remoteFiles names the remote's files only when they are the version that loads", () => {
+  const r = byKey(
+    resolvePlugins(
+      { project: on("same@m", "theirs@m", "gone@m") },
+      { "same@m": [mine("user", "1")], "gone@m": [mine("user", "1")] },
+      { "same@m": [at("user", "1")], "theirs@m": [at("project", "2")], "gone@m": [at("user", "2", false)] },
+    ),
+  );
+  assert.equal(r["same@m"].remoteFiles?.installPath, "/remote/user/1");
+  assert.equal(r["theirs@m"].remoteFiles?.installPath, "/remote/project/2");
+  // The client's version 1 loads; the remote's version 2 is not there, so its servers stay on the client.
+  assert.equal(r["gone@m"].remoteFiles, undefined);
+});
+
 test("non-boolean values are ignored", () => {
   assert.deepEqual(resolvePlugins({ project: { enabledPlugins: { "x@m": "yes" } } }, {}, {}), []);
 });

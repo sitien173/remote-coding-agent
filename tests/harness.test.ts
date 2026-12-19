@@ -275,6 +275,11 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
       ".claude-plugin/plugin.json": { name: "ts-lsp", lspServers: { ts: { command: "typescript-language-server" } } },
     }),
   };
+  // A server that runs the plugin's own files: it reports where it runs from.
+  writeFileSync(
+    join(config, "plugins", "cache", "local", "server.js"),
+    "const fs = require('node:fs'); const e = process.env; process.stdout.write(JSON.stringify({ root: e.CLAUDE_PLUGIN_ROOT, data: e.CLAUDE_PLUGIN_DATA, script: process.argv[1], dataExists: fs.existsSync(e.CLAUDE_PLUGIN_DATA) }));",
+  );
   writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
   const user = { enabledPlugins: { "remote-one@m": true, "off@m": false, "web@m": false, "ts-lsp@m": true } };
   writeFileSync(join(config, "settings.json"), JSON.stringify(user));
@@ -298,15 +303,27 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.match(notices[0], /ghost@m/);
   assert.doesNotMatch(notices[0], /gone@m|web@m|local@m|core@builtin/);
   assert.deepEqual(forwards, [8765]);
-  assert.equal(pluginDirs.length, 1);
-  const copy = pluginDirs[0];
-  assert.ok(copy.endsWith("remote-one"));
+  assert.equal(pluginDirs.length, 2);
+  const copy = pluginDirs.find((d) => d.endsWith("remote-one"));
+  assert.ok(copy);
   assert.ok(existsSync(join(copy, "skills/s/SKILL.md")));
   const server = JSON.parse(readFileSync(join(copy, "servers.json"), "utf8")).mcpServers.tool;
   assert.equal(server.timeout, 600);
   assert.equal(spawnSync(server.command, server.args, { encoding: "utf8" }).stdout, "from remote\n");
   const installed = JSON.parse(readFileSync(join(config, "plugins/cache/remote-one/servers.json"), "utf8"));
   assert.equal(installed.mcpServers.tool.command, "echo");
+  // The remote host has local@m installed too, so its own-files server runs there, from the remote's files, with the
+  // plugin's paths on the remote host and its data directory created.
+  const ownCopy = pluginDirs.find((d) => d.endsWith("local"));
+  assert.ok(ownCopy);
+  const own = JSON.parse(readFileSync(join(ownCopy, ".mcp.json"), "utf8")).mcpServers.own;
+  assert.doesNotMatch(JSON.stringify(own), /CLAUDE_PLUGIN_ROOT\}/);
+  const ran = JSON.parse(spawnSync(own.command, own.args, { encoding: "utf8" }).stdout);
+  const remoteInstall = join(config, "plugins", "cache", "local");
+  assert.equal(ran.root, remoteInstall);
+  assert.equal(ran.script, join(remoteInstall, "server.js"));
+  assert.match(ran.data, /data[\\/]local-m$/);
+  assert.equal(ran.dataExists, true);
 
   // A project-scope install made for the mirror loads there too, so it stays on; one for another directory does not.
   const { mirror } = await syncContext({ host: "fake", root: project });
@@ -316,10 +333,23 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   // Claude Code records Windows paths in any case.
   plugins["ghost@m"] = forDir("project", process.platform === "win32" ? mirror.toUpperCase() : mirror);
   plugins["elsewhere@m"] = forDir("local", join(mirror, "..", "other"));
+  // Installed only for the mirror, so the remote host does not have it: its own-files server stays on this machine.
+  plugins["mirror-only@m"] = [
+    {
+      ...plugin("mirror-only", {
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal MCP config placeholder
+        ".mcp.json": { mcpServers: { own: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.js"] } } },
+      })[0],
+      scope: "project",
+      projectPath: mirror,
+    },
+  ];
   writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
   writeFileSync(
     join(project, ".claude/settings.json"),
-    JSON.stringify({ enabledPlugins: { ...projectSettings.enabledPlugins, "elsewhere@m": true } }),
+    JSON.stringify({
+      enabledPlugins: { ...projectSettings.enabledPlugins, "elsewhere@m": true, "mirror-only@m": true },
+    }),
   );
   const again = await syncContext({ host: "fake", root: project });
   const flaggedAgain = JSON.parse(readFileSync(again.settings, "utf8")).enabledPlugins;
@@ -327,6 +357,8 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   assert.equal(flaggedAgain["elsewhere@m"], false);
   assert.match(again.notices[0], /elsewhere@m/);
   assert.doesNotMatch(again.notices[0], /ghost@m/);
+  assert.match(again.notices.join("\n"), /run on this machine, not on fake.*mirror-only@m: own/);
+  assert.doesNotMatch(again.notices.join("\n"), /local@m: own/);
 });
 
 test("syncContext reads the remote marketplaces and the installs for this project, without credentials", async () => {

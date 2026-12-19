@@ -293,7 +293,7 @@ function configServers(root, agent = "claude") {
 
 /**
  * @typedef {{ scope: string, version?: string, gitCommitSha?: string, installPath?: string, cached: boolean }} PluginInstall
- * @typedef {{ marketplaces: Record<string, { source: unknown }>, installs: Record<string, PluginInstall[]> }} PluginState
+ * @typedef {{ marketplaces: Record<string, { source: unknown }>, installs: Record<string, PluginInstall[]>, dataDir?: string }} PluginState
  */
 
 /** A directory's real path, or the path itself when it cannot be resolved. @param {string} p */
@@ -336,8 +336,9 @@ function pluginState(root) {
       return {};
     }
   };
+  // Where Claude Code keeps each plugin's CLAUDE_PLUGIN_DATA directory on this host.
   /** @type {PluginState} */
-  const state = { marketplaces: {}, installs: {} };
+  const state = { marketplaces: {}, installs: {}, dataDir: join(dir, "data") };
   for (const [name, m] of Object.entries(read("known_marketplaces.json")))
     state.marketplaces[name] = { source: withoutSecrets(m?.source) };
   const here = real(root);

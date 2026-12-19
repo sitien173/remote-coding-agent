@@ -30,6 +30,12 @@ export interface Resolved {
   remote?: PluginInstall;
   /** Source client although the remote has another version that could not be used. */
   versionMismatch?: boolean;
+  /**
+   * The remote host's most specific install whose files are there, whatever the source: MCP servers that run the
+   * plugin's own files run there, from these files. Absent when the remote's files are of another version than the
+   * client's.
+   */
+  remoteFiles?: PluginInstall;
 }
 
 /**
@@ -62,9 +68,12 @@ export function resolvePlugins(
     if (key.endsWith("@builtin")) return { ...base, source: "builtin" };
     const mine = client[key]?.[0];
     const theirs = [...(remote[key] ?? [])].sort((a, b) => SCOPE_RANK[a.scope] - SCOPE_RANK[b.scope]);
-    if (mine && (!theirs.length || sameVersion(mine, theirs[0]))) return { ...base, source: "client", client: mine };
     const copyable = theirs.find((i) => i.cached);
-    if (copyable) return { ...base, source: "remote-cache", remote: copyable };
+    if (mine && (!theirs.length || sameVersion(mine, theirs[0]))) {
+      const files = copyable && sameVersion(mine, copyable) ? { remoteFiles: copyable } : {};
+      return { ...base, source: "client", client: mine, ...files };
+    }
+    if (copyable) return { ...base, source: "remote-cache", remote: copyable, remoteFiles: copyable };
     if (mine) return { ...base, source: "client", client: mine, versionMismatch: true };
     return { ...base, source: "missing" };
   });

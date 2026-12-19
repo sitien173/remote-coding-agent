@@ -101,22 +101,34 @@ export function hasLsp(root: string): boolean {
   );
 }
 
+/** A plugin a session loads, and where its files and data directory are on the remote host, when it has them there. */
+export interface SessionPlugin {
+  key: string;
+  root: string;
+  /** Not installed on the client: loads with --plugin-dir even when nothing in it changes. */
+  always?: boolean;
+  remoteRoot?: string;
+  remoteData?: string;
+}
+
 /**
  * Makes the MCP servers of the plugins a session loads reach the remote host. A plugin with stdio servers gets a copy in
  * outDir whose servers start over ssh; Claude Code loads it with --plugin-dir in place of the installed one.
- * HTTP servers on localhost are reported as ports to forward over ssh. A plugin marked always is not installed on the
- * client, so it loads with --plugin-dir even when nothing in it changes.
+ * A server that runs the plugin's own files (${CLAUDE_PLUGIN_ROOT}, ${CLAUDE_PLUGIN_DATA}) runs on the remote host from
+ * the remote install's files when the remote has them, and on the client otherwise; localServers names the latter.
+ * HTTP servers on localhost are reported as ports to forward over ssh.
  */
 export function remotePlugins(
   r: Remote,
   outDir: string,
-  plugins: { key: string; root: string; always?: boolean }[],
-): { pluginDirs: string[]; forwards: number[] } {
+  plugins: SessionPlugin[],
+): { pluginDirs: string[]; forwards: number[]; localServers: string[] } {
   rmSync(outDir, { recursive: true, force: true });
   const pluginDirs: string[] = [];
   const forwards = new Set<number>();
+  const localServers: string[] = [];
 
-  for (const { key, root, always } of plugins) {
+  for (const { key, root, always, remoteRoot, remoteData } of plugins) {
     const decl = mcpDeclaration(root);
     if (!decl) {
       if (always) pluginDirs.push(root);
@@ -127,9 +139,16 @@ export function remotePlugins(
       if (typeof server.url === "string") {
         const port = localPort(server.url);
         if (port) forwards.add(port);
-      } else if (server.command && !USES_PLUGIN_FILES.test(JSON.stringify([server.command, server.args]))) {
+      } else if (server.command && !USES_PLUGIN_FILES.test(JSON.stringify([server.command, server.args, server.env]))) {
         decl.servers[name] = sshStdio(r, { ...server, command: server.command }) as Server;
         rewritten = true;
+      } else if (server.command && remoteRoot && remoteData) {
+        decl.servers[name] = sshStdio(r, {
+          ...onRemoteFiles(server as Server & { command: string }, remoteRoot, remoteData),
+        }) as Server;
+        rewritten = true;
+      } else if (server.command) {
+        localServers.push(`${key}: ${name}`);
       }
     }
     if (!rewritten) {
@@ -141,5 +160,28 @@ export function remotePlugins(
     writeFileSync(join(copy, relative(root, decl.file)), JSON.stringify(decl.json, null, 2));
     pluginDirs.push(copy);
   }
-  return { pluginDirs, forwards: [...forwards] };
+  return { pluginDirs, forwards: [...forwards], localServers };
+}
+
+/**
+ * A server that runs the plugin's own files, pointed at the remote install: the placeholders become the remote paths, and
+ * the server gets them as CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA too, as Claude Code would set them. The data
+ * directory is created first, as Claude Code does.
+ */
+function onRemoteFiles(server: Server & { command: string }, root: string, data: string): Server & { command: string } {
+  const sub = (s: string) =>
+    s.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, () => root).replace(/\$\{CLAUDE_PLUGIN_DATA\}/g, () => data);
+  const env = Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, sub(v)]));
+  return {
+    ...server,
+    command: "sh",
+    args: [
+      "-c",
+      'mkdir -p "$CLAUDE_PLUGIN_DATA" && exec "$@"',
+      "sh",
+      sub(server.command),
+      ...(server.args ?? []).map(sub),
+    ],
+    env: { ...env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data },
+  };
 }
