@@ -661,6 +661,22 @@ function codexPlugins(root) {
   return out;
 }
 
+/**
+ * The personal Codex agents on this host, <CODEX_HOME>/agents/*.toml, with their text: codex-remote registers them for
+ * the session next to the project's.
+ * @returns {{ file: string, text: string }[]}
+ */
+function codexUserAgents() {
+  const dir = join(process.env.CODEX_HOME || join(process.env.HOME || homedir(), ".codex"), "agents");
+  try {
+    return readdirSync(dir)
+      .filter((f) => f.endsWith(".toml"))
+      .map((f) => ({ file: f, text: readFileSync(join(dir, f), "utf8") }));
+  } catch {
+    return [];
+  }
+}
+
 if (process.argv[2] === "list-mcp") {
   const agent = agentOf(process.argv[4]);
   const servers = configServers(process.argv[3], agent);
@@ -677,7 +693,7 @@ if (process.argv[2] === "list-mcp") {
       : agent === "agy" && root
         ? { agyPlugins: agyPlugins(root) }
         : agent === "codex" && root
-          ? { codexPlugins: codexPlugins(root) }
+          ? { codexPlugins: codexPlugins(root), codexAgents: codexUserAgents() }
           : {};
   process.stdout.write(
     JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files, ...plugins }),

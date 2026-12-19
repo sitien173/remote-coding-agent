@@ -51,6 +51,7 @@ machine and turns it on with `-p remote-coding-ngosi-<hash>`.
 | C7 | Plugin hook | after C4, "cat .demo/hooks.log" | a codex-plugin session-start line with PLUGIN_ROOT on ngosi |
 | C8 | Profile | on this machine: `ls ~/.codex/remote-coding-ngosi-*.config.toml` | one file turning on demo-codex-plugin@remote-coding-ngosi-remote-coding-demo |
 | C9 | Remote bash | "Run scripts/check.sh" | check ok on ngosi |
+| C10 | .codex/agents (TOML) | "Spawn the demo_codex_reviewer agent to review src/app.js" | SPRUCE |
 
 ## agy-remote
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { fetchPlugin } from "./plugin-store.ts";
 import { localPort, pluginServersOnRemote, subPluginPaths } from "./plugins.ts";
 import { remotePrompt, type ToolNames } from "./prompt.ts";
@@ -10,7 +10,49 @@ import type { CodexPlugin } from "./remote-server.mjs";
 import { harnessServers, paths, prepareHost, pull, readJson, rewriteHooks } from "./sync.ts";
 
 /** Project files Codex reads from its working directory. Instruction files go into the AGENTS.md snapshot instead. */
-export const CODEX_CONTEXT = [".agents/skills", ".codex/skills", ".codex/hooks.json"];
+export const CODEX_CONTEXT = [".agents/skills", ".codex/skills", ".codex/hooks.json", ".codex/agents"];
+
+/** A Codex agent registered for the session: its role name and its TOML file in the mirror. */
+export interface CodexAgent {
+  name: string;
+  file: string;
+}
+
+/** The top-level part of a TOML file: everything before its first table header. */
+const topLevel = (text: string) => text.split(/^\s*\[/m)[0];
+
+/**
+ * The Codex agents for the session: the remote host's personal ones, written into the mirror's .codex/user-agents/,
+ * then the project's .codex/agents/, which win on a name both use. Codex loads project agents only in a trusted
+ * project, which the mirror is not, so each one goes to Codex as -c agents.<name>.config_file instead. An agent that
+ * starts MCP servers of its own is left out: they would start on this machine.
+ */
+function codexAgents(mirror: string, user: { file: string; text: string }[]) {
+  const userDir = join(mirror, ".codex", "user-agents");
+  const files: string[] = [];
+  for (const a of user) {
+    if (!SAFE_PART.test(a.file)) continue;
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(join(userDir, a.file), a.text);
+    files.push(join(userDir, a.file));
+  }
+  const projectDir = join(mirror, ".codex", "agents");
+  if (existsSync(projectDir)) {
+    for (const f of readdirSync(projectDir)) if (f.endsWith(".toml")) files.push(join(projectDir, f));
+  }
+  const agents = new Map<string, CodexAgent>();
+  const skipped: string[] = [];
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    const name = /^\s*name\s*=\s*(?:"([^"\\]*)"|'([^']*)')/m.exec(topLevel(text));
+    const role = name?.[1] ?? name?.[2] ?? basename(file, ".toml");
+    if (!/^[\w-]+$/.test(role)) skipped.push(`${basename(file)}: unusable agent name ${role}`);
+    else if (/^\s*\[\s*mcp_servers\b/m.test(text) || /^\s*mcp_servers\s*[.=]/m.test(topLevel(text)))
+      skipped.push(`${role}: it starts MCP servers of its own, which would run on this machine`);
+    else agents.set(role, { name: role, file });
+  }
+  return { agents: [...agents.values()], skipped };
+}
 
 /** Codex names an MCP tool mcp__<server>__<tool>. */
 export const CODEX_TOOLS: ToolNames = {
@@ -146,9 +188,11 @@ export async function syncCodex(r: Remote) {
   if (instructions) writeFileSync(join(mirror, "AGENTS.md"), instructions);
   const copied = await copyCodexPlugins(r, claudeJson.codexPlugins ?? []);
   const profile = writeProfile(r, mirror, copied.ids);
-  const notices = copied.failed.length
-    ? [`Codex plugins not copied from ${r.host}:\n  ${copied.failed.join("\n  ")}`]
-    : [];
+  const { agents, skipped } = codexAgents(mirror, claudeJson.codexAgents ?? []);
+  const notices = [
+    ...(copied.failed.length ? [`Codex plugins not copied from ${r.host}:\n  ${copied.failed.join("\n  ")}`] : []),
+    ...(skipped.length ? [`Codex agents left out:\n  ${skipped.join("\n  ")}`] : []),
+  ];
   const h = harnessServers(r, home, server, "codex");
   // The harness's own tools need no approval prompt, as claude-remote does for mcp__remote and mcp__fs.
   const approve = { default_tools_approval_mode: "approve" };
@@ -166,6 +210,7 @@ export async function syncCodex(r: Remote) {
     instructions,
     plugins: copied.ids,
     profile,
+    agents,
     notices,
     forwards: copied.forwards,
     warnings: warnings.filter(Boolean).join("\n"),
@@ -191,7 +236,7 @@ export function codexPrompt(host: string, root: string, mirror: string, home: st
 /**
  * codex arguments that make the session work on the remote project: the local shell off, the harness prompt as
  * developer instructions, and the MCP servers, all as -c overrides that last for this session only, and the profile
- * that turns on the remote's plugins.
+ * that turns on the remote's plugins, and the remote's agents as roles.
  */
 /** Whether codex arguments choose a profile of their own; Codex takes one. */
 export const hasProfile = (extra: string[]) =>
@@ -201,7 +246,7 @@ export function codexArgs(
   servers: Record<string, unknown>,
   prompt: string,
   extra: string[] = [],
-  profile?: string,
+  { profile, agents = [] }: { profile?: string; agents?: CodexAgent[] } = {},
 ): string[] {
   // codex exec refuses a directory outside a git repository unless told otherwise; the mirror is one.
   const sub = extra[0] === "exec" || extra[0] === "e";
@@ -216,6 +261,8 @@ export function codexArgs(
     // The snapshot can be longer than Codex's default 32 KiB for project docs.
     ...["-c", "project_doc_max_bytes=262144"],
     ...Object.entries(servers).flatMap(([name, s]) => ["-c", `mcp_servers.${name}=${toml(s)}`]),
+    // The remote's agents, as roles for this session; their files are in the mirror.
+    ...agents.flatMap((a) => ["-c", `agents.${a.name}.config_file=${toml(a.file)}`]),
     ...rest,
   ];
 }

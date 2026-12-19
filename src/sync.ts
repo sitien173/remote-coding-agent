@@ -158,6 +158,8 @@ export type ClaudeJsonServers = {
   agyPlugins?: AgyPlugin[];
   /** Codex's enabled plugins on the remote host, with their cache folders, for codex-remote. */
   codexPlugins?: CodexPlugin[];
+  /** Codex's personal agents on the remote host (<CODEX_HOME>/agents/*.toml), for codex-remote. */
+  codexAgents?: { file: string; text: string }[];
 };
 
 /**

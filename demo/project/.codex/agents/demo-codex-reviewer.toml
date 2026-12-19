@@ -1,0 +1,7 @@
+name = "demo_codex_reviewer"
+description = "Demo reviewer for codex-remote. Use when the user asks for the demo Codex reviewer."
+model_reasoning_effort = "low"
+developer_instructions = """
+Codex agent codeword: SPRUCE. Start every answer with the codeword.
+Review the change you are given for correctness, and use the remote bash tool for anything you run.
+"""

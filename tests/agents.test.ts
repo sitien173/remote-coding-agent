@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -385,8 +385,8 @@ test("syncCodex copies the remote's enabled Codex plugins under its own marketpl
       const toml = readFileSync(join(codexHome(), `${profile}.config.toml`), "utf8");
       assert.match(toml, /\[plugins\."cp@remote-coding-fake-mk"\]\nenabled = true/);
       assert.match(toml, /\[plugins\."nover@remote-coding-fake-mk"\]/);
-      assert.deepEqual(codexArgs({}, "p", [], profile).slice(0, 2), ["-p", profile]);
-      assert.ok(!codexArgs({}, "p", ["-p", "mine"], profile).includes(profile));
+      assert.deepEqual(codexArgs({}, "p", [], { profile }).slice(0, 2), ["-p", profile]);
+      assert.ok(!codexArgs({}, "p", ["-p", "mine"], { profile }).includes(profile));
 
       // The copy runs on the remote host, from the remote install, every time it is synced again.
       const copy = join(codexHome(), "plugins/cache/remote-coding-fake-mk/cp/1.2.0");
@@ -408,4 +408,32 @@ test("syncCodex copies the remote's enabled Codex plugins under its own marketpl
   }
   const { profile } = await syncCodex({ host: "fake", root });
   assert.equal(profile, undefined, "no plugins, no profile");
+});
+
+test("syncCodex registers the remote's personal and project Codex agents as session roles", async () => {
+  const { root } = repo("crh-codex-agents-");
+  const home = join(fakeHome, ".codex/agents");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(root, ".codex/agents"), { recursive: true });
+  const agent = (name: string, more = "") =>
+    `name = "${name}"\ndescription = "${name} agent"\ndeveloper_instructions = """\nHi.\n"""\n${more}`;
+  writeFileSync(join(home, "shared.toml"), agent("shared", "# from home\n"));
+  writeFileSync(join(home, "solo.toml"), agent("home_only"));
+  writeFileSync(join(root, ".codex/agents/shared.toml"), agent("shared", "# from the project\n"));
+  writeFileSync(join(root, ".codex/agents/tools.toml"), agent("with_tools", '[mcp_servers.x]\ncommand = "x"\n'));
+  writeFileSync(join(root, ".codex/agents/odd.toml"), agent("has space"));
+  try {
+    const { mirror, agents, notices } = await syncCodex({ host: "fake", root });
+    assert.deepEqual(agents.map((a) => a.name).sort(), ["home_only", "shared"]);
+    const shared = agents.find((a) => a.name === "shared");
+    assert.match(readFileSync(shared?.file ?? "", "utf8"), /from the project/);
+    assert.equal(fwd(shared?.file ?? ""), fwd(join(mirror, ".codex/agents/shared.toml")));
+    assert.ok(existsSync(join(mirror, ".codex/user-agents/solo.toml")));
+    assert.match(notices.join("\n"), /with_tools: it starts MCP servers/);
+    assert.match(notices.join("\n"), /odd\.toml: unusable agent name has space/);
+    const args = codexArgs({}, "p", [], { agents });
+    assert.ok(args.includes(`agents.shared.config_file=${toml(shared?.file)}`));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

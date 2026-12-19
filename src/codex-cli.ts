@@ -17,7 +17,7 @@ const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), U
 
 try {
   const root = await resolveRoot(host, dir);
-  const { mirror, home, servers, warnings, notices, profile, forwards } = await syncCodex({ host, root });
+  const { mirror, home, servers, warnings, notices, profile, agents, forwards } = await syncCodex({ host, root });
   if (warnings) console.error(`codex-remote: sync skipped some files:\n${warnings}`);
   for (const n of notices) console.error(`codex-remote: ${n}`);
   if (profile && hasProfile(extra))
@@ -29,7 +29,7 @@ try {
   await launchAgent({
     name: "codex-remote",
     command: process.env.CODEX_REMOTE_CODEX ?? "codex",
-    args: codexArgs(servers, codexPrompt(host, root, mirror, home), extra, profile),
+    args: codexArgs(servers, codexPrompt(host, root, mirror, home), extra, { profile, agents }),
     cwd: mirror,
     host,
     forwards,
