@@ -1,66 +1,142 @@
 // The remote-status mod for claude-remote sessions:
 // - a row above the prompt with the remote host, path, git branch, worktree and tmux windows, from the
 //   <mirror>.status.json that claude-remote keeps current over one SSH connection;
-// - a "Remote files" pane with the remote project's file tree and git status, listed through
-//   mcp__remote__bash, which runs on the remote host over the session's open connection;
+// - a "Remote files" pane with the remote project's file tree, git status and changed line counts, listed through
+//   mcp__remote__bash, which runs on the remote host over the session's open connection. Files Claude reads, writes
+//   and commits light up there, folders open to show them, and the git and gh commands Claude runs show at the bottom;
 // - /remote-context, which rewrites the CLAUDE.md snapshot of the remote instruction files that Claude Code loads, so
 //   an edit reaches Claude only when the person asks (from the next /compact or /clear).
 // The session's working directory is the mirror, so a session without that file is not a claude-remote one.
 import type { EngineInterface, Register, RenderNode } from "claude-code";
 import { atom, read, update } from "claude-code";
-import type { Entry, RemoteFile, RemoteStatus, Snapshot, Tree } from "../types";
+import type { Activity, Entry, RemoteFile, RemoteStatus, Snapshot, Tree } from "../types";
+import {
+  type Tone,
+  ancestors,
+  fsTouch,
+  gitActions,
+  isReadOnly,
+  movesBranch,
+  parentOf,
+  readTargets,
+  relative,
+} from "./activity";
 
 const PANE = "remote-files";
 const status = atom({ plugin: "remote-status", key: "status" } as const, null);
-const EMPTY: Tree = { dirs: {}, expanded: [""], git: {}, isLoading: false };
+const EMPTY: Tree = { dirs: {}, expanded: [""], git: {}, lines: {}, isLoading: false };
 const tree = atom({ plugin: "remote-status", key: "tree" } as const, EMPTY);
 const NO_SNAPSHOT: Snapshot = { files: [], dirs: [], isOff: false, isLoaded: false, isLoading: false };
 const COMMAND = "remote-context";
 const snapshot = atom({ plugin: "remote-status", key: "snapshot" } as const, NO_SNAPSHOT);
+const NO_ACTIVITY: Activity = { tones: {} };
+const activity = atom({ plugin: "remote-status", key: "activity" } as const, NO_ACTIVITY);
+/** How long a lit row stays lit. Longer than filetree's shimmer: a remote listing takes a round trip first. */
+const LIGHT_MS = 6000;
+/** The theme color of each tone: purple reads, orange writes, green commits. */
+const TONE: Record<Tone, string> = { read: "autoAccept", write: "claude", git: "success" };
+/** The modified time column needs this many columns; a narrower pane leaves it out. */
+const TIME_MIN_COLUMNS = 50;
+
+/** A modified time the way filetree's default date column writes it, on the local clock: 2026-11-04 15:40. */
+export function stamp(ms: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** Marks the listing script; a tool.call hook that sees it knows the call is the mod's own. */
+const MARK = "@@ROOT";
 
 /** Quotes a string for a POSIX shell. */
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /**
- * One remote shell script for the git status of the project and the listing of each directory. Sections start
- * with @@GIT and @@DIR <path>; output before the first marker, such as a shell warning, is skipped.
+ * One remote shell script for the git status of the project, its changed line counts and the listing of each
+ * directory. Sections start with @@GIT, @@LINES, @@COMMITTED and @@DIR <path>; @@ROOT, @@HOME and @@HEAD carry one
+ * value each. Output before the first marker, such as a shell warning, is skipped. With since, a commit hash,
+ * @@COMMITTED lists the files that changed between it and HEAD.
  */
-function script(dirs: string[]): string {
+function script(dirs: string[], since?: string): string {
   const list = dirs.map(
     (d) =>
-      `printf '@@DIR %s\n' ${q(d)}; (cd -- ${q(d || ".")} && find . -mindepth 1 -maxdepth 1 ! -name .git -printf '%y\t%s\t%f\n' 2>/dev/null | head -n 1000; find . -mindepth 1 -maxdepth 1 ! -name .git -printf '%P\n' 2>/dev/null | git check-ignore --stdin 2>/dev/null | sed 's/^/i\t/')`,
+      `printf '@@DIR %s\n' ${q(d)}; (cd -- ${q(d || ".")} && find . -mindepth 1 -maxdepth 1 ! -name .git -printf '%y\t%s\t%T@\t%f\n' 2>/dev/null | head -n 1000; find . -mindepth 1 -maxdepth 1 ! -name .git -printf '%P\n' 2>/dev/null | git check-ignore --stdin 2>/dev/null | sed 's/^/i\t/')`,
   );
+  // An untracked file counts all its lines; grep -I counts none in a binary one, which then shows no count.
+  const untracked = [
+    "git ls-files --others --exclude-standard -- . 2>/dev/null | head -n 200 | while IFS= read -r f; do",
+    `  n=$(grep -Ic '' -- "$f" 2>/dev/null); [ "\${n:-0}" -gt 0 ] && printf '%s\\t0\\t%s\\n' "$n" "$f"`,
+    "done",
+  ].join("\n");
   return [
+    `printf '${MARK} %s\\n' "$(pwd -P)"`,
+    "printf '@@HOME %s\\n' \"$HOME\"",
+    "printf '@@HEAD %s\\n' \"$(git rev-parse HEAD 2>/dev/null)\"",
     "printf '@@GIT\\n'",
     "git status --short --untracked-files=all --no-renames -- . 2>/dev/null | head -n 5000",
+    "printf '@@LINES\\n'",
+    "git diff --numstat --relative --no-renames HEAD -- . 2>/dev/null | head -n 5000",
+    untracked,
+    ...(since ? ["printf '@@COMMITTED\\n'", `git diff --name-only --relative --no-renames ${q(since)} HEAD -- . 2>/dev/null | head -n 200`] : []),
     ...list,
   ].join("\n");
 }
 
-/** Parses script()'s output into git codes and directory listings. */
-function parse(text: string): { git: Record<string, string>; dirs: Record<string, Entry[]> } {
+type Listing = {
+  git: Record<string, string>;
+  lines: Record<string, [number, number]>;
+  dirs: Record<string, Entry[]>;
+  committed: string[];
+  root?: string;
+  home?: string;
+  head?: string;
+};
+
+/** Parses script()'s output into git codes, line counts, commits and directory listings. */
+function parse(text: string): Listing {
   const git: Record<string, string> = {};
+  const lines: Record<string, [number, number]> = {};
   const dirs: Record<string, Entry[]> = {};
+  const committed: string[] = [];
+  const one: { root?: string; home?: string; head?: string } = {};
   const ignored = new Set<string>();
+  const SECTIONS = ["@@GIT", "@@LINES", "@@COMMITTED"];
+  const unquote = (p: string) => p.replace(/^"|"$/g, "");
   let section: string | undefined;
   for (const line of text.split("\n")) {
-    if (line === "@@GIT") section = "@@GIT";
+    const value = /^@@(ROOT|HOME|HEAD) ?(.*)$/.exec(line);
+    if (value) {
+      const key = value[1]?.toLowerCase() as "root" | "home" | "head";
+      if (value[2]) one[key] = value[2];
+    } else if (SECTIONS.includes(line)) section = line;
     else if (line.startsWith("@@DIR ")) {
       section = line.slice(6);
       dirs[section] = [];
     } else if (section === "@@GIT" && line.length > 3) {
-      git[line.slice(3).replace(/^"|"$/g, "")] = line.slice(0, 2).trim();
-    } else if (section !== undefined && section !== "@@GIT" && line) {
-      const [type, size, ...name] = line.split("\t");
-      if (type === "i") ignored.add(`${section}\0${[size, ...name].join("\t")}`);
-      else (dirs[section] ??= []).push({ name: name.join("\t"), isDir: type === "d", size: Number(size) || 0 });
+      git[unquote(line.slice(3))] = line.slice(0, 2).trim();
+    } else if (section === "@@LINES") {
+      const [added, deleted, ...path] = line.split("\t");
+      // A binary file shows - for both counts.
+      if (path.length && /^\d+$/.test(added ?? "") && /^\d+$/.test(deleted ?? "")) lines[unquote(path.join("\t"))] = [Number(added), Number(deleted)];
+    } else if (section === "@@COMMITTED") {
+      if (line) committed.push(unquote(line));
+    } else if (section !== undefined && line) {
+      const [type, size, ...rest] = line.split("\t");
+      if (type === "i") ignored.add(`${section}\0${[size, ...rest].join("\t")}`);
+      else {
+        // find prints the modified time as seconds with a fraction, such as 1700000000.1234567890.
+        const [seconds, ...name] = rest;
+        const mtime = Math.round(Number(seconds) * 1000) || 0;
+        (dirs[section] ??= []).push({ name: name.join("\t"), isDir: type === "d", size: Number(size) || 0, mtime });
+      }
     }
   }
   for (const [dir, entries] of Object.entries(dirs)) {
     for (const entry of entries) entry.isIgnored = ignored.has(`${dir}\0${entry.name}`);
     entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
   }
-  return { git, dirs };
+  return { git, lines, dirs, committed, ...one };
 }
 
 /** The text of a tool call's answer, whatever shape the MCP result took. A refusal throws. */
@@ -77,35 +153,47 @@ function textOf(answer: unknown): string {
 /** A full refresh under way; another one asked meanwhile shares it. */
 let running: Promise<void> | undefined;
 
-function refresh($: EngineInterface, only?: string[]): Promise<void> {
-  if (only) return load($, only);
-  running ??= load($).finally(() => {
-    running = undefined;
-  });
+async function refresh($: EngineInterface, only?: string[]): Promise<void> {
+  if (only) {
+    await load($, only);
+    return;
+  }
+  running ??= load($)
+    .then(() => {})
+    .finally(() => {
+      running = undefined;
+    });
   return running;
 }
 
-// Lists the given directories, or all expanded ones, and refreshes git status, in one remote call.
-async function load($: EngineInterface, only?: string[]) {
+// Lists the given directories, or all expanded ones, and refreshes git status, in one remote call. With since, also
+// lists the files the commits after it touched. Resolves the listing, or undefined when the call failed.
+async function load($: EngineInterface, only?: string[], since?: string): Promise<Listing | undefined> {
   try {
     const current = await read($, tree);
     const dirs = only ?? current.expanded;
     await update($, tree, (t) => ({ ...t, isLoading: true }));
-    const result = await $.tool.call({ tool: "mcp__remote__bash", command: script(dirs), timeout_ms: 30_000 });
-    const { git, dirs: listed } = parse(textOf(result));
+    const result = await $.tool.call({ tool: "mcp__remote__bash", command: script(dirs, since), timeout_ms: 30_000 });
+    const listing = parse(textOf(result));
     await update($, tree, (t) => ({
       ...t,
-      git,
-      dirs: only ? { ...t.dirs, ...listed } : listed,
+      git: listing.git,
+      lines: listing.lines,
+      head: listing.head,
+      root: listing.root ?? t.root,
+      home: listing.home ?? t.home,
+      dirs: only ? { ...t.dirs, ...listing.dirs } : listing.dirs,
       error: undefined,
       isLoading: false,
     }));
+    return listing;
   } catch (err) {
     // Shown in the pane; a refresh that outlives the session has nowhere to report and stops here.
     const message = err instanceof Error ? err.message : String(err);
     // At session start the MCP servers are still connecting; the status poll tries again.
     const error = /no tool named/.test(message) ? undefined : message;
     await update($, tree, (t) => ({ ...t, error, isLoading: false })).catch(() => {});
+    return undefined;
   }
 }
 
@@ -117,6 +205,117 @@ async function toggle($: EngineInterface, dir: string) {
   }
   await update($, tree, (x) => ({ ...x, expanded: [...x.expanded, dir] }));
   if (!t.dirs[dir]) await refresh($, [dir]);
+}
+
+/** Bumped by each light; a timer from an older one leaves the newer light alone. */
+let generation = 0;
+
+/**
+ * Lights rows for Claude's work: opens the folders above each path, lists the ones the tree has not listed (and,
+ * for writes, the folders the files sit in, which may hold new files), then colors the rows that exist for LIGHT_MS.
+ * Paths are relative to the project root. branch lights the branch in the pane header.
+ */
+async function light($: EngineInterface, tones: Record<string, Tone>, branch?: Tone) {
+  const paths = Object.keys(tones);
+  if (!paths.length && !branch) return;
+  const t = await read($, tree);
+  const above = [...new Set(paths.flatMap(ancestors))];
+  const written = paths.filter((p) => tones[p] !== "read").map(parentOf);
+  const toList = [...new Set([...above.filter((d) => !t.dirs[d]), ...written])];
+  const opened = above.filter((d) => !t.expanded.includes(d));
+  if (opened.length) await update($, tree, (x) => ({ ...x, expanded: [...new Set([...x.expanded, ...opened])] }));
+  if (toList.length) await refresh($, toList);
+  // A path the listing does not show, such as a file a command only mentioned, stays dark.
+  const listed = await read($, tree);
+  const shown = (p: string) => (listed.dirs[parentOf(p)] ?? []).some((e) => e.name === p.split("/").at(-1));
+  const lit = Object.fromEntries(Object.entries(tones).filter(([p]) => shown(p)));
+  if (!Object.keys(lit).length && !branch) return;
+  const mine = ++generation;
+  await update($, activity, (a) => ({
+    ...a,
+    tones: { ...a.tones, ...lit },
+    branch: branch ?? a.branch,
+  }));
+  $.clock.after(LIGHT_MS, () => {
+    if (generation !== mine) return;
+    void update($, activity, (a) => ({ ...a, tones: {}, branch: undefined })).catch(() => {});
+  });
+}
+
+/** True when a tool's answer reports an error: isError on the call or its MCP result. */
+function failed(answer: unknown): boolean {
+  const a = answer as { isError?: boolean; result?: { isError?: boolean } };
+  return a.isError === true || a.result?.isError === true;
+}
+
+/** Lights what an mcp__fs__* call read or wrote. search_files names the files it found in its output. */
+async function afterFs($: EngineInterface, touch: { tone: Tone; paths: string[] }, answer: unknown, mirror: string) {
+  const t = await read($, tree);
+  const at = { root: t.root, home: t.home, mirror };
+  const named = touch.paths.length ? touch.paths : textOf(answer).split("\n").slice(0, 12);
+  const tones: Record<string, Tone> = {};
+  for (const path of named) {
+    const rel = path && relative(path, at);
+    if (rel) tones[rel] = touch.tone;
+  }
+  await light($, tones);
+}
+
+/**
+ * Runs Claude's mcp__remote__bash call and lights what it did: the git and gh commands in it show at the bottom of
+ * the pane while they run and after; when the command may have written, a listing compares git status and line
+ * counts before and after to light the files it changed, and the files a new commit touched; the files readers such
+ * as cat or rg read light as reads.
+ */
+async function afterBash(
+  $: EngineInterface,
+  command: string,
+  run: () => Promise<unknown>,
+): Promise<unknown> {
+  const actions = gitActions(command);
+  const text = actions.join(" · ");
+  const quiet = isReadOnly(command);
+  const before = await read($, tree);
+  if (actions.length) await update($, activity, (a): Activity => ({ ...a, git: { text, state: "running" } }));
+  let answer: unknown;
+  try {
+    answer = await run();
+  } catch (err) {
+    if (actions.length) await update($, activity, (a): Activity => ({ ...a, git: { text, state: "failed" } }));
+    throw err;
+  }
+  const denied = Boolean((answer as { deny?: string }).deny);
+  const isError = denied || failed(answer);
+  if (actions.length) {
+    await update($, activity, (a): Activity => ({
+      ...a,
+      git: denied ? undefined : { text, state: isError ? "failed" : "done" },
+    }));
+  }
+  if (denied) return answer;
+  void (async () => {
+    const tones: Record<string, Tone> = {};
+    let moved = false;
+    if (!quiet && before.root) {
+      const after = await load($, undefined, before.head);
+      if (after) {
+        const paths = new Set([...Object.keys(before.git), ...Object.keys(after.git)]);
+        for (const p of paths) {
+          if (before.git[p] !== after.git[p] || String(before.lines[p]) !== String(after.lines[p])) tones[p] = "write";
+        }
+        for (const p of after.committed) tones[p] = "git";
+        moved = Boolean(before.head && after.head && before.head !== after.head);
+      }
+    }
+    const at = { root: before.root, home: before.home };
+    for (const path of readTargets(command, isError ? "" : textOf(answer))) {
+      const rel = relative(path, at);
+      if (rel && !tones[rel]) tones[rel] = "read";
+    }
+    const branch: Tone | undefined = moved || (!isError && movesBranch(actions)) ? "git" : undefined;
+    await light($, tones, branch);
+  })().catch(() => {});
+  return answer;
 }
 
 /**
@@ -148,10 +347,13 @@ export const register: Register = (on) => {
   let isRemote = false;
   /** The CLAUDE.md snapshot claude-remote keeps beside the mirror, loaded through --add-dir. */
   let snapshotFile = "";
+  /** The local context mirror, the session's working directory: a path under it stands for the remote root. */
+  let mirror = "";
 
   on("session.start", async ($, e, next) => {
     const file = `${e.cwd}.status.json`;
     snapshotFile = `${e.cwd}.instructions/CLAUDE.md`;
+    mirror = e.cwd;
     let last = "";
     const poll = async () => {
       let text: string;
@@ -197,6 +399,23 @@ export const register: Register = (on) => {
     return { text: "Remote files pane opened." };
   });
 
+  // Claude's file and shell work on the remote host: light what it read, wrote and committed. The mod's own listing
+  // calls pass through here too and are let by.
+  on("tool.call", async ($, e, next) => {
+    if (!isRemote || next.origin.plugin === "remote-status") return next(e);
+    const input = e as unknown as Record<string, unknown>;
+    if (e.tool === "mcp__remote__bash") {
+      const command = typeof input.command === "string" ? input.command : "";
+      if (!command || command.startsWith(`printf '${MARK}`)) return next(e);
+      return (await afterBash($, command, () => next(e))) as Awaited<ReturnType<typeof next>>;
+    }
+    const touch = fsTouch(e.tool, input);
+    if (!touch) return next(e);
+    const answer = await next(e);
+    if (!answer.deny && !failed(answer)) void afterFs($, touch, answer, mirror).catch(() => {});
+    return answer;
+  });
+
   // Claude may have changed files: refresh what the pane shows.
   on("turn.complete", async ($, e, next) => {
     if (isRemote) void refresh($);
@@ -224,6 +443,11 @@ export const register: Register = (on) => {
     const { Box, Button, Text } = $.ui.resolve(e);
     const t = await read($, tree);
     const s = await read($, status);
+    const a = await read($, activity);
+    const showTime = e.props.bodyColumns >= TIME_MIN_COLUMNS;
+    const time = (ms: number) => (showTime ? <Text dimColor>{stamp(ms)}</Text> : null);
+    // Every changed line in the project, for the top right of the header.
+    const total = Object.values(t.lines).reduce((sum, [added, deleted]) => [sum[0] + added, sum[1] + deleted], [0, 0]);
     const changed = (path: string) =>
       Object.keys(t.git).some((p) => p === path || p.startsWith(`${path}/`));
     const mark = (code: string | undefined) =>
@@ -242,27 +466,43 @@ export const register: Register = (on) => {
         if (entry.isDir) {
           const open = t.expanded.includes(path);
           rows.push(
-            <Button key={`row:${path}`} onPress={() => toggle($, path)}>
+            <Box key={`row:${path}`} justifyContent="space-between">
+            <Button key="name" onPress={() => toggle($, path)}>
               <Text>
                 {indent}
                 {open ? "▾ " : "▸ "}
               </Text>
-              <Text color="cyan" dimColor={entry.isIgnored}>
+              <Text
+                color={a.tones[path] ? TONE[a.tones[path]] : "cyan"}
+                bold={Boolean(a.tones[path])}
+                dimColor={entry.isIgnored}
+              >
                 {entry.name}/
               </Text>
               {changed(path) ? <Text color="yellow"> ●</Text> : null}
-            </Button>,
+            </Button>
+            {time(entry.mtime)}
+            </Box>,
           );
           if (open) walk(path, depth + 1);
         } else {
+          const tone = a.tones[path];
+          const counts = t.lines[path];
           rows.push(
-            <Box key={`row:${path}`} gap="sm">
-              <Text dimColor={entry.isIgnored}>
+            <Box key={`row:${path}`} justifyContent="space-between">
+            <Box gap="sm">
+              <Text>
                 {indent}
                 {"  "}
+              </Text>
+              <Text color={tone ? TONE[tone] : undefined} bold={Boolean(tone)} dimColor={entry.isIgnored && !tone}>
                 {entry.name}
               </Text>
               {mark(t.git[path])}
+              {counts && counts[0] ? <Text color="diffAdded">+{counts[0]}</Text> : null}
+              {counts && counts[1] ? <Text color="diffRemoved">-{counts[1]}</Text> : null}
+            </Box>
+            {time(entry.mtime)}
             </Box>,
           );
         }
@@ -272,9 +512,17 @@ export const register: Register = (on) => {
 
     return (
       <Box flexDirection="column">
+        <Box justifyContent="space-between">
         <Box gap="sm">
           <Text color="cyan">{s ? `${s.host}:${s.path}` : "remote"}</Text>
-          {s?.branch ? <Text color="green">⎇ {s.branch}</Text> : null}
+          {s?.branch ? (
+            <Text color={a.branch ? TONE[a.branch] : "green"} bold={Boolean(a.branch)}>
+              ⎇ {s.branch}
+              {s.ahead ? ` ↑${s.ahead}` : ""}
+              {s.behind ? ` ↓${s.behind}` : ""}
+            </Text>
+          ) : null}
+          {s?.dirty ? <Text color="yellow">●{s.dirty}</Text> : null}
           <Button key="refresh" label={t.isLoading ? "…" : "Refresh"} onPress={() => refresh($)} />
           <Button
             key="collapse"
@@ -282,9 +530,29 @@ export const register: Register = (on) => {
             onPress={() => update($, tree, (x) => ({ ...x, expanded: [""] }))}
           />
         </Box>
+          {total[0] || total[1] ? (
+            <Box key="total" gap="sm">
+              <Text color="diffAdded">+{total[0]}</Text>
+              <Text color="diffRemoved">-{total[1]}</Text>
+            </Box>
+          ) : null}
+        </Box>
+        {showTime && t.dirs[""]?.length ? (
+          <Box justifyContent="flex-end">
+            <Text dimColor>{"Modified".padEnd(16)}</Text>
+          </Box>
+        ) : null}
         {t.error ? <Text color="red">{t.error}</Text> : null}
         {!t.dirs[""] && !t.error ? <Text dimColor>Waiting for the remote connection…</Text> : null}
         {rows}
+        {a.git ? (
+          <Box gap="sm">
+            <Text color={a.git.state === "failed" ? "error" : a.git.state === "done" ? "success" : "warning"}>
+              {a.git.state === "failed" ? "✗" : a.git.state === "done" ? "✓" : "…"}
+            </Text>
+            <Text dimColor>{a.git.text}</Text>
+          </Box>
+        ) : null}
       </Box>
     );
   });

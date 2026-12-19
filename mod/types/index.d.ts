@@ -19,7 +19,14 @@ export type RemoteStatus = {
 };
 
 /** One entry of a remote directory. */
-export type Entry = { name: string; isDir: boolean; size: number; isIgnored?: boolean };
+export type Entry = {
+  name: string;
+  isDir: boolean;
+  size: number;
+  /** Last modified, in ms since the epoch: a file's own time, and a folder's, which moves when entries come or go. */
+  mtime: number;
+  isIgnored?: boolean;
+};
 
 /** The remote file tree: listed directories by path relative to the project root ("" is the root). */
 export type Tree = {
@@ -27,8 +34,28 @@ export type Tree = {
   expanded: string[];
   /** git status --short codes by path relative to the project root, such as "M", "A", "D" or "??". */
   git: Record<string, string>;
+  /** Lines added and deleted against HEAD by path, for changed text files; an untracked file counts all its lines. */
+  lines: Record<string, [number, number]>;
+  /** The commit HEAD pointed at in the last listing. */
+  head?: string;
+  /** The project root and the home directory on the remote host, as the last listing found them. */
+  root?: string;
+  home?: string;
   error?: string;
   isLoading: boolean;
+};
+
+/** read: Claude read the file. write: Claude changed it. git: a commit Claude made touched it. */
+export type Tone = "read" | "write" | "git";
+
+/** Claude's recent work in the Remote files pane. */
+export type Activity = {
+  /** Lit rows by path relative to the project root, until the light times out. */
+  tones: Record<string, Tone>;
+  /** Lights the branch in the pane header after a commit, push, pull, checkout or gh command. */
+  branch?: Tone;
+  /** The git and gh commands of Claude's last shell command that ran any, and how it went. */
+  git?: { text: string; state: "running" | "done" | "failed" };
 };
 
 /** One remote instruction file as mcp__remote__context lists it. */
@@ -50,6 +77,6 @@ export type Snapshot = {
 
 declare module "claude-code" {
   interface PluginState {
-    "remote-status": { status: RemoteStatus | null; tree: Tree; snapshot: Snapshot };
+    "remote-status": { status: RemoteStatus | null; tree: Tree; snapshot: Snapshot; activity: Activity };
   }
 }
