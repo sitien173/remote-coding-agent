@@ -1,7 +1,7 @@
 {
   "name": "remote-coding-demo",
   "interface": {
-    "displayName": "remote-coding-agent-cli demo"
+    "displayName": "remote-coding-agent demo"
   },
   "plugins": [
     {

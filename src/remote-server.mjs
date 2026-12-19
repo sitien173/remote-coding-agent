@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * A dependency-free MCP stdio server. remote-coding-agent-cli copies this file to the remote host and starts it there once per
+ * A dependency-free MCP stdio server. remote-coding-agent copies this file to the remote host and starts it there once per
  * session, over one SSH connection, with `node remote-server.mjs bash <host>`. Each bash call then starts a shell
  * on the remote host directly instead of opening a new SSH connection. The local mcp.ts reuses serve().
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
@@ -160,7 +160,7 @@ function loadEnv(envCmd) {
     const fail = (/** @type {string} */ why) =>
       resolve({
         env: process.env,
-        warning: `[remote-coding-agent-cli: REMOTE_CODING_ENV ${JSON.stringify(envCmd)} ${why}; using the login environment]\n`,
+        warning: `[remote-coding-agent: REMOTE_CODING_ENV ${JSON.stringify(envCmd)} ${why}; using the login environment]\n`,
       });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -441,9 +441,7 @@ if (process.argv[2] === "mcp") {
   const { user, local } = configServers(root, agentOf(agent));
   const server = Object.hasOwn(local, name) ? local[name] : Object.hasOwn(user, name) ? user[name] : undefined;
   if (!server?.command) {
-    console.error(
-      `remote-coding-agent-cli: no stdio MCP server ${name} in the ${agentOf(agent)} user config for ${root}`,
-    );
+    console.error(`remote-coding-agent: no stdio MCP server ${name} in the ${agentOf(agent)} user config for ${root}`);
     process.exit(1);
   }
   const env = { ...process.env };
@@ -452,7 +450,7 @@ if (process.argv[2] === "mcp") {
   const child = spawn(expand(server.command), (server.args ?? []).map(expand), { stdio: "inherit", env, cwd });
   for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(sig, () => child.kill(sig));
   child.on("error", (e) => {
-    console.error(`remote-coding-agent-cli: cannot start MCP server ${name}: ${e.message}`);
+    console.error(`remote-coding-agent: cannot start MCP server ${name}: ${e.message}`);
     process.exit(127);
   });
   child.on("exit", (code) => process.exit(code ?? 1));
@@ -723,7 +721,7 @@ if (process.argv[2] === "bash") {
     : "";
   serve(
     {
-      name: "remote-coding-agent-cli",
+      name: "remote-coding-agent",
       version: "0.2.0",
       instructions: `bash runs on SSH host ${host} in ${root}. File operations go through ${a.fs}, which run on the same host. Search with rg, grep or find through bash.${secrets}`,
     },

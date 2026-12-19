@@ -1,4 +1,4 @@
-# remote-coding-agent-cli
+# remote-coding-agent
 
 Run a local coding agent against a project on a remote machine over SSH. Three commands, one per agent:
 
@@ -17,15 +17,15 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
 `claude-remote [host] [dir]` does four things:
 
 1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$REMOTE_CODING_HOST`.
-2. Copies the project's Claude context into a local mirror under `~/.remote-coding-agent-cli/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
+2. Copies the project's Claude context into a local mirror under `~/.remote-coding-agent/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
 3. Rewrites the mirrored context so it acts on the remote machine:
    - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
    - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
    - User-scope and local-scope MCP servers from the remote `~/.claude.json` load too, with Claude Code's precedence: local over the project's `.mcp.json` over user. A stdio server starts by name through `remote-server.mjs` on the remote host, which reads its command and env there and expands `${VAR}` with the remote environment, so neither reaches the client. HTTP and SSE servers keep their URL and headers; a `localhost` URL gets an SSH tunnel.
    - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. A server that runs the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_PLUGIN_DATA}` runs on the remote host too when the remote has the same version of the plugin installed: the placeholders, and the `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` variables, point at the remote's install and data directory. When the remote does not have it, the server stays on the client and `claude-remote` names it at launch.
    - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session, also when the URL comes from a plugin option (`${user_config.…}`): the value is read as Claude Code applies it in the mirror, from the user, project and local `pluginConfigs` under the id the plugin loads with (`<name>@inline` for a rewritten copy), or else the manifest's default.
-   - Plugins load in Claude Code's scope order: client user, remote user, project, local. A plugin's files come from the client's install (user scope, or project or local scope in the mirror) when it has the remote's version, or the remote has none. Otherwise they are copied from the remote host's plugin cache into `~/.remote-coding-agent-cli/plugins/<marketplace>/<plugin>/<commit>`, once per commit, and load with `--plugin-dir` as `<plugin>@inline`. Such a plugin has its own data directory and saved options, apart from an installed copy.
-   - A plugin from the remote host loads only after you approve it, because plugins run code on the client: `claude-remote` names the waiting plugins at launch, and `claude-remote plugins trust <host> <dir>` shows each one's commit, scope and marketplace source and asks. A new commit, or a marketplace of the same name from another source, asks again. Approvals are in `~/.remote-coding-agent-cli/plugin-trust.json`.
+   - Plugins load in Claude Code's scope order: client user, remote user, project, local. A plugin's files come from the client's install (user scope, or project or local scope in the mirror) when it has the remote's version, or the remote has none. Otherwise they are copied from the remote host's plugin cache into `~/.remote-coding-agent/plugins/<marketplace>/<plugin>/<commit>`, once per commit, and load with `--plugin-dir` as `<plugin>@inline`. Such a plugin has its own data directory and saved options, apart from an installed copy.
+   - A plugin from the remote host loads only after you approve it, because plugins run code on the client: `claude-remote` names the waiting plugins at launch, and `claude-remote plugins trust <host> <dir>` shows each one's commit, scope and marketplace source and asks. A new commit, or a marketplace of the same name from another source, asks again. Approvals are in `~/.remote-coding-agent/plugin-trust.json`.
    - A plugin that the remote settings turn on, but that runs from neither the client's install nor an approved copy, is turned off for the session, because Claude Code would otherwise install it at the client's user scope without asking whenever the client knows its marketplace. `claude-remote` names the missing ones at launch.
    - Plugins with language servers (`lspServers` in `plugin.json`, or a `.lsp.json`) are turned off: they would run on the client against the mirror, which holds no code. Other plugins follow your settings.
 4. Starts `claude` in the mirror with:
@@ -48,7 +48,7 @@ The remote user's level is mirrored too, unless the session is in the remote hom
 | Server | Tools | How it runs |
 | --- | --- | --- |
 | `fs` | The official [filesystem MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) `@modelcontextprotocol/server-filesystem@2.4.3`: `read_text_file`, `read_media_file`, `read_multiple_files`, `write_file`, `edit_file`, `list_directory`, `directory_tree`, `search_files`, `move_file`, `get_file_info` and more | On the remote host over one SSH session for the whole Claude session, so a call costs no SSH handshake. Allowed directories: the project, the remote home and `/tmp`. Uses a global `mcp-server-filesystem` when installed, otherwise `npx`. |
-| `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `REMOTE_CODING_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/remote-coding-agent-cli/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
+| `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `REMOTE_CODING_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/remote-coding-agent/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
 | `remote` | `context`: reads the remote instruction files as Claude Code would load them, without changing the snapshot. | In the same server as `bash`. |
 | `harness` | `sync_context`: copies the remote `.claude/` context and `.mcp.json` into the mirror again. | Locally, because it writes the local mirror. |
 
@@ -62,11 +62,11 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 ⇄ ngosi:~/projects/refract  ⎇ main ↑1  ●2  worktree fix-ui  tmux refract: zsh,server
 ```
 
-`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.remote-coding-agent-cli/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
+`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.remote-coding-agent/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
 
 ## Remote instructions
 
-At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.remote-coding-agent-cli/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
+At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.remote-coding-agent/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
 
 ```text
 Launch   claude-remote <host> <dir>
@@ -130,7 +130,7 @@ The pane also shows Claude's work. Files Claude reads light purple: through `mcp
 
 ```bash
 git clone <this repository>
-cd remote-coding-agent-cli
+cd remote-coding-agent
 pnpm install
 pnpm link --global
 ```
@@ -182,11 +182,11 @@ When `.claude/` or `.mcp.json` change on the remote machine (for instruction fil
 | --- | --- | --- |
 | `REMOTE_CODING_HOST` | none | Default SSH host when the command line names none. |
 | `REMOTE_CODING_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
-| `REMOTE_CODING_HOME` | `~/.remote-coding-agent-cli` | Where mirrors and generated MCP configs live. |
+| `REMOTE_CODING_HOME` | `~/.remote-coding-agent` | Where mirrors and generated MCP configs live. |
 | `REMOTE_CODING_CLAUDE` | `claude` | Claude Code executable. |
 | `REMOTE_CODING_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
 
-Each variable is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-agent-cli`. The directories of earlier names, `~/.remote-coding-tool-cli` and `~/.claude-remote`, are no longer used and can be deleted; plugin approvals from `~/.remote-coding-tool-cli/plugin-trust.json` are copied over on first use. On remote hosts, `~/.cache/remote-coding-tool-cli` can be deleted too. Plugins installed while in an old mirror leave records in Claude Code's `installed_plugins.json`; `claude-remote plugins prune` lists them, and those of mirrors that are gone, and removes them after asking, keeping a copy of the file.
+Each variable is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-agent`. The directories of earlier names, `~/.remote-coding-agent-cli`, `~/.remote-coding-tool-cli` and `~/.claude-remote`, are no longer used and can be deleted; plugin approvals from either earlier `plugin-trust.json` are copied over on first use. On remote hosts, `~/.cache/remote-coding-agent-cli` and `~/.cache/remote-coding-tool-cli` can be deleted too. Plugins installed while in an old mirror leave records in Claude Code's `installed_plugins.json`; `claude-remote plugins prune` lists them, and those of mirrors that are gone, and removes them after asking, keeping a copy of the file.
 
 On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
 
@@ -223,7 +223,7 @@ codex-remote sync devbox ~/projects/api                # refresh the mirror only
 
 | | `codex-remote` | `agy-remote` |
 | --- | --- | --- |
-| Mirror | `~/.remote-coding-agent-cli/codex/<host+path>` | `~/.remote-coding-agent-cli/agy/<host+path>` |
+| Mirror | `~/.remote-coding-agent/codex/<host+path>` | `~/.remote-coding-agent/agy/<host+path>` |
 | Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json`, `.codex/agents` (with the remote's `~/.codex/agents`, registered as roles with `-c agents.<name>.config_file`, since Codex loads project agents only in a trusted project; an agent with MCP servers of its own is left out) | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json`, `plugins` |
 | Remote MCP servers | The harness's only. Codex keeps its servers in TOML, which the remote helper does not read. | The project's `.agents/mcp_config.json` and the remote `~/.gemini/config/mcp_config.json`; stdio servers start over SSH, `localhost` URLs get a tunnel. |
 | Hooks | Run on the remote host in the project. | Run on the remote host in `.agents/`, through `src/hook.ts`. |
@@ -251,7 +251,7 @@ Not carried over from `claude-remote`: the status row, the Remote files pane and
 
 ```bash
 pnpm demo ngosi                                   # or: bash demo/setup.sh ngosi [dir under the remote home]
-claude-remote ngosi ~/projects/remote-coding-agent-cli-demo
+claude-remote ngosi ~/projects/remote-coding-agent-demo
 pnpm demo --reset ngosi                           # removes the project, its -wt worktree and its tmux session
 ```
 

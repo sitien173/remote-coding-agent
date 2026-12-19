@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts the demo project on an SSH host, for the checklists in demo/project/DEMO.md (claude-remote, codex-remote,
 # agy-remote). Where codex and agy are installed on the host, it also installs the demo's Codex and Antigravity plugins.
-#   demo/setup.sh [ssh-host] [dir]           dir is under the remote home; default projects/remote-coding-agent-cli-demo
+#   demo/setup.sh [ssh-host] [dir]           dir is under the remote home; default projects/remote-coding-agent-demo
 #   demo/setup.sh --reset [ssh-host] [dir]   removes the project, its -wt worktree, its tmux session and the demo plugins
 # ssh-host defaults to $REMOTE_CODING_HOST, then $CLAUDE_REMOTE_HOST. Outside dir and dir-wt, only the demo plugins'
 # entries are added on the host (codex: marketplace remote-coding-demo; agy: plugin demo-agy-global) and --reset removes them.
@@ -12,7 +12,7 @@ if [ "${1:-}" = --reset ]; then
   shift
 fi
 host=${1:-${REMOTE_CODING_HOST:-${CLAUDE_REMOTE_HOST:-}}}
-dir=${2:-projects/remote-coding-agent-cli-demo}
+dir=${2:-projects/remote-coding-agent-demo}
 if [ -z "$host" ]; then
   echo "usage: demo/setup.sh [--reset] [ssh-host] [dir]" >&2
   exit 2

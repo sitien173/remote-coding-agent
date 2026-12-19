@@ -29,19 +29,21 @@ interface Approval {
   approvedAt: string;
 }
 
-/** Where mirrors, the plugin store and plugin approvals live: REMOTE_CODING_HOME, or ~/.remote-coding-agent-cli. */
-export const toolHome = () => setting("HOME") ?? join(homedir(), ".remote-coding-agent-cli");
+/** Where mirrors, the plugin store and plugin approvals live: REMOTE_CODING_HOME, or ~/.remote-coding-agent. */
+export const toolHome = () => setting("HOME") ?? join(homedir(), ".remote-coding-agent");
 /** Homes of earlier names: nothing reads their mirrors any more. */
-const LEGACY_HOMES = [".claude-remote", ".remote-coding-tool-cli"];
+const LEGACY_HOMES = [".claude-remote", ".remote-coding-tool-cli", ".remote-coding-agent-cli"];
 
 /**
- * The approvals file. Approvals given under the earlier name, in ~/.remote-coding-tool-cli, are copied over once, so a
- * plugin approved there need not be approved again.
+ * The approvals file. Approvals given under an earlier name, in ~/.remote-coding-agent-cli or ~/.remote-coding-tool-cli,
+ * are copied over once, so a plugin approved there need not be approved again.
  */
 function trustFile(): string {
   const file = join(toolHome(), "plugin-trust.json");
-  const old = join(homedir(), ".remote-coding-tool-cli", "plugin-trust.json");
-  if (!setting("HOME") && !existsSync(file) && existsSync(old)) {
+  const old = [".remote-coding-agent-cli", ".remote-coding-tool-cli"]
+    .map((dir) => join(homedir(), dir, "plugin-trust.json"))
+    .find((f) => existsSync(f));
+  if (!setting("HOME") && !existsSync(file) && old) {
     mkdirSync(toolHome(), { recursive: true });
     copyFileSync(old, file);
   }

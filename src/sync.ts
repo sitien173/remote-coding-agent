@@ -158,7 +158,7 @@ export type ClaudeJsonServers = {
 };
 
 /**
- * Reads the remote home directory, copies remote-server.mjs to ~/.cache/remote-coding-agent-cli on the remote host, named by
+ * Reads the remote home directory, copies remote-server.mjs to ~/.cache/remote-coding-agent on the remote host, named by
  * its content hash so an unchanged file is not sent again, lists the MCP servers of the agent's remote user config
  * (~/.claude.json for Claude Code) and renders the instruction files the agent would load. One SSH round trip.
  */
@@ -167,9 +167,9 @@ export async function prepareHost(
   agent: Agent = "claude",
 ): Promise<{ home: string; server: string; claudeJson: ClaudeJsonServers }> {
   const code = readFileSync(REMOTE_SERVER);
-  const name = `.cache/remote-coding-agent-cli/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
+  const name = `.cache/remote-coding-agent/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
   const list = login(`exec node "$HOME"/${name} list-mcp ${q(r.root)}${agent === "claude" ? "" : ` ${agent}`}`);
-  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/remote-coding-agent-cli && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
+  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/remote-coding-agent && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
   const res = await run({ host: r.host, root: "" }, script, { input: code });
   const [home, ...rest] = res.stdout.toString("utf8").split("\n");
   if (res.code || !home.trim()) throw new Error(`cannot prepare ${r.host} (exit ${res.code}): ${res.stderr}`);

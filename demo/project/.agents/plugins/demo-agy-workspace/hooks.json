@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "mkdir -p \"$HOME/.cache/remote-coding-agent-cli-demo\" && echo \"$(date +%T) agy-workspace-plugin session-start on $(hostname) in $(pwd)\" >> \"$HOME/.cache/remote-coding-agent-cli-demo/hooks.log\""
+        "command": "mkdir -p \"$HOME/.cache/remote-coding-agent-demo\" && echo \"$(date +%T) agy-workspace-plugin session-start on $(hostname) in $(pwd)\" >> \"$HOME/.cache/remote-coding-agent-demo/hooks.log\""
       }
     ]
   }

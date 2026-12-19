@@ -108,10 +108,7 @@ test("a failing CLAUDE_REMOTE_ENV falls back to the login environment and says s
   const client = await startWithEnv("exit 3;");
   try {
     const first = await call(client, "bash", { command: "echo ran" });
-    assert.match(
-      first.text,
-      /^\[remote-coding-agent-cli: REMOTE_CODING_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/,
-    );
+    assert.match(first.text, /^\[remote-coding-agent: REMOTE_CODING_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/);
     assert.equal((await call(client, "bash", { command: "echo ran" })).text, "ran\n");
   } finally {
     await client.close();
@@ -153,7 +150,7 @@ test("syncContext mirrors context and points hooks and MCP servers at the remote
   assert.equal(servers.harness.command, process.execPath);
   assert.equal(servers.harness.env.REMOTE_CODING_ROOT, root);
   assert.equal(servers.remote.timeout, 3_660_000);
-  assert.match(servers.remote.args.at(-1), /\.cache\/remote-coding-agent-cli\/server-\w{12}\.mjs\W+bash\W+fake/);
+  assert.match(servers.remote.args.at(-1), /\.cache\/remote-coding-agent\/server-\w{12}\.mjs\W+bash\W+fake/);
   const fsStart = servers.fs.args.at(-1);
   assert.match(fsStart, /mcp-server-filesystem/);
   assert.match(fsStart, /@modelcontextprotocol\/server-filesystem@2\.4\.3/);
