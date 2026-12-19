@@ -1,6 +1,6 @@
 # claude-remote
 
-Run a local Claude Code session against a project on a remote machine over SSH.
+Run a local Claude Code session against a project on a remote machine over SSH. `codex-remote` and `agy-remote` do the same for OpenAI Codex and the Google Antigravity CLI; see [Codex and Antigravity](#codex-and-antigravity).
 
 Claude Code and your Claude login stay on the client. The remote machine needs no Claude install, no login and no credentials. It only needs to accept your existing SSH key.
 
@@ -106,7 +106,9 @@ Why a file and not a prompt hook: Claude Code's built-in security plugin skips a
 
 ## Remote files pane
 
-In `claude-remote` sessions the same mod opens a **Remote files** pane (or run `/files`) with the remote project's tree: folders first, git-ignored entries dimmed, `M`, `A`, `D` and `U` marks from `git status`, and `●` on folders with changes. Press a folder to expand or collapse it; the header has **Refresh** and **Collapse**. It lists through `mcp__remote__bash` over the session's open connection, one call for all expanded folders, and refreshes after each turn and when the branch or the number of changes moves. Those calls do not appear in the conversation. It is a small tree, not a file manager: there is no preview, search or editing.
+In `claude-remote` sessions the same mod opens a **Remote files** pane (or run `/files`) with the remote project's tree: folders first, git-ignored entries dimmed, `M`, `A`, `D` and `U` marks from `git status` with the lines added and deleted on each changed file, and `●` on folders with changes. The header shows the branch with commits ahead and behind and the number of changed files. Press a folder to expand or collapse it; the header has **Refresh** and **Collapse**. It lists through `mcp__remote__bash` over the session's open connection, one call for all expanded folders, and refreshes after each turn and when the branch or the number of changes moves. Those calls do not appear in the conversation. It is a small tree, not a file manager: there is no preview, search or editing.
+
+The pane also shows Claude's work, as the [filetree](https://github.com/data-goblin/claude-code-filetree) plugin does locally. Files Claude reads light purple: through `mcp__fs__*`, readers such as `cat`, `head` or `sed -n` in `mcp__remote__bash`, and the files `rg` or `grep -n` output names. Files it writes light orange, and the files a commit it makes touches light green, for six seconds. Collapsed folders open to show them. For a shell command that may write, one listing after it compares git status and line counts with the ones before, so a write shows when git sees it; a write to an ignored file, or outside a git repo, does not light. The git and gh commands Claude runs show at the bottom of the pane with `…` while they run, then `✓` or `✗`, and a commit, push, pull or checkout lights the branch in the header.
 
 ## Requirements
 
@@ -172,6 +174,41 @@ With `CLAUDE_REMOTE_ENV`, every command Claude runs inherits what your shell sta
 - No code intelligence from LSP plugins: they are off in remote sessions.
 - The mirror is read-only by convention. Local edits to it are lost on the next sync.
 - In Git Bash on Windows, an absolute remote path such as `/srv/app` is converted to a Windows path before Node sees it. Use `~/...`, run from PowerShell or cmd, or set `MSYS_NO_PATHCONV=1`. A `~/...` path that the local shell expanded is mapped back to the remote home.
+
+## Codex and Antigravity
+
+`codex-remote` and `agy-remote` take the same arguments as `claude-remote` and give the agent the same remote tools: `remote` (`bash`, `context`), `fs` (the filesystem MCP server) and a local `harness` server with `sync_context`, all over SSH as described in [Remote tools](#remote-tools).
+
+```bash
+codex-remote devbox ~/projects/api                     # interactive Codex
+codex-remote devbox ~/projects/api -- exec "run the tests"
+agy-remote devbox ~/projects/api                       # interactive Antigravity CLI
+agy-remote devbox ~/projects/api -- -p "run the tests"
+codex-remote sync devbox ~/projects/api                # refresh the mirror only
+```
+
+| | `codex-remote` | `agy-remote` |
+| --- | --- | --- |
+| Mirror | `~/.claude-remote/codex/<host+path>` | `~/.claude-remote/agy/<host+path>` |
+| Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json` | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json` |
+| Remote MCP servers | The harness's only. Codex keeps its servers in TOML, which the remote helper does not read. | The project's `.agents/mcp_config.json` and the remote `~/.gemini/config/mcp_config.json`; stdio servers start over SSH, `localhost` URLs get a tunnel. |
+| Hooks | Run on the remote host in the project. | Run on the remote host in `.agents/`, through `src/hook.ts`. |
+| Local tools | `--disable shell_tool` and `view_image`. Codex 0.147 has no switch for `apply_patch`, so it stays; the session guidance tells Codex not to use it, because it would only edit the mirror. | Session permission rules deny `command(*)` and `write_file(*)`; the harness's MCP tools are allowed. |
+| Session guidance | `-c developer_instructions=...` | `GEMINI.md` in the mirror |
+| Instruction snapshot (`AGENTS.md` in the mirror) | `~/.codex/AGENTS.override.md` or `AGENTS.md`, then `AGENTS.override.md` or `AGENTS.md` in each directory from the repository root down | `~/.gemini/GEMINI.md`, then `GEMINI.md` and `AGENTS.md` in each directory from the repository root down |
+| Tool names | `mcp__remote__bash`, `mcp__fs__*`, `mcp__harness__sync_context` | `mcp_remote_bash`, `mcp_fs_*`, `mcp_harness_sync_context` (registered eagerly) |
+
+Nothing is written to `~/.codex/config.toml` or `~/.gemini/antigravity-cli/settings.json`: Codex gets every setting as `-c` overrides, and Antigravity gets a `--settings` file that trusts the mirror for this session and adds the permission rules to your own. `codex-remote -- exec` adds `--skip-git-repo-check`, because the mirror is not a repository.
+
+Not carried over from `claude-remote`: the status row, the Remote files pane and `/remote-context`, which are Claude Code mods. The instruction snapshot is rewritten at launch and by `sync_context`, and applies in a new session. Antigravity's built-in tools cannot be removed, only denied: the model still sees `run_command` and `write_file`, and a call to them fails.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODEX_REMOTE_HOST`, `AGY_REMOTE_HOST` | `CLAUDE_REMOTE_HOST` | Default SSH host. |
+| `CODEX_REMOTE_CODEX`, `AGY_REMOTE_AGY` | `codex`, `agy` | The agent executable. |
+| `AGY_REMOTE_CONFIG_DIR` | `~/.gemini/antigravity-cli` | Where `agy` keeps the `settings.json` whose permissions and trusted workspaces the session keeps. |
+
+`CLAUDE_REMOTE_SSH`, `CLAUDE_REMOTE_HOME` and `CLAUDE_REMOTE_ENV` apply to all three commands.
 
 ## Live demo
 

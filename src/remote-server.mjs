@@ -6,7 +6,7 @@
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
  */
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -99,6 +99,39 @@ export function serve(info, tools) {
 const MAX = 30_000;
 const HALF = MAX / 2;
 const LIMIT = 3_600_000;
+
+/**
+ * The agents the harness drives. They differ in how they name MCP tools, which instruction files they load and where
+ * their MCP servers are configured. claude-remote passes no agent, so claude is the default.
+ * @typedef {"claude" | "codex" | "agy"} Agent
+ * @type {Record<Agent, { label: string, bash: string, fs: string, refresh: string, doc: string }>}
+ */
+export const AGENTS = {
+  claude: {
+    label: "Claude Code",
+    bash: "mcp__remote__bash",
+    fs: "the mcp__fs__* tools",
+    refresh: "at session start, or with /remote-context",
+    doc: "CLAUDE.md",
+  },
+  codex: {
+    label: "Codex",
+    bash: "mcp__remote__bash",
+    fs: "the mcp__fs__* tools",
+    refresh: "at session start; a sync rewrites them for the next session",
+    doc: "AGENTS.md",
+  },
+  agy: {
+    label: "Antigravity",
+    bash: "mcp_remote_bash",
+    fs: "the mcp_fs_* tools",
+    refresh: "at session start; a sync rewrites them for the next session",
+    doc: "GEMINI.md",
+  },
+};
+
+/** @param {string | undefined} s @returns {Agent} */
+export const agentOf = (s) => (s === "codex" || s === "agy" ? s : "claude");
 
 /** Shell variables that describe the shell that printed the environment, not the environment to pass on. */
 const SHELL_STATE = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
@@ -233,12 +266,22 @@ function bash(command, timeoutMs, signal, env) {
 }
 
 /**
- * The MCP servers Claude Code on this host would load from ~/.claude.json for the project in root: user scope, and
- * local scope, which wins on a name clash.
- * @param {string} root
+ * The MCP servers the agent on this host would load from its user config for the project in root: for Claude Code,
+ * ~/.claude.json user scope, and local scope, which wins on a name clash; for Antigravity, ~/.gemini/config/mcp_config.json.
+ * Codex keeps its servers in TOML, which this dependency-free server does not read.
+ * @param {string} root @param {Agent} [agent]
  * @returns {{ user: Record<string, any>, local: Record<string, any> }}
  */
-function claudeJsonServers(root) {
+function configServers(root, agent = "claude") {
+  if (agent === "codex") return { user: {}, local: {} };
+  if (agent === "agy") {
+    try {
+      const file = join(process.env.HOME || homedir(), ".gemini", "config", "mcp_config.json");
+      return { user: JSON.parse(readFileSync(file, "utf8")).mcpServers ?? {}, local: {} };
+    } catch {
+      return { user: {}, local: {} };
+    }
+  }
   const file = join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json");
   try {
     const config = JSON.parse(readFileSync(file, "utf8"));
@@ -251,20 +294,21 @@ function claudeJsonServers(root) {
 /** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. @param {string} s */
 const expand = (s) => String(s).replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
 
-// list-mcp <root>: the servers from ~/.claude.json, for the client's MCP config. A stdio server is listed without its
-// command, args and env, which stay on this host; the client starts it by name with `mcp`.
-// mcp <root> <name>: starts a stdio server from ~/.claude.json, with stdin and stdout passed through.
+// list-mcp <root> [agent]: the servers from the agent's user config, for the client's MCP config. A stdio server is
+// listed without its command, args and env, which stay on this host; the client starts it by name with `mcp`.
+// mcp <root> <name> [agent]: starts a stdio server from that config, with stdin and stdout passed through.
 if (process.argv[2] === "mcp") {
-  const [root, name] = process.argv.slice(3);
-  const { user, local } = claudeJsonServers(root);
+  const [root, name, agent] = process.argv.slice(3);
+  const { user, local } = configServers(root, agentOf(agent));
   const server = Object.hasOwn(local, name) ? local[name] : Object.hasOwn(user, name) ? user[name] : undefined;
   if (!server?.command) {
-    console.error(`claude-remote: no stdio MCP server ${name} in ~/.claude.json for ${root}`);
+    console.error(`claude-remote: no stdio MCP server ${name} in the ${agentOf(agent)} user config for ${root}`);
     process.exit(1);
   }
   const env = { ...process.env };
   for (const [k, v] of Object.entries(server.env ?? {})) env[k] = expand(v);
-  const child = spawn(expand(server.command), (server.args ?? []).map(expand), { stdio: "inherit", env });
+  const cwd = typeof server.cwd === "string" ? resolve(root, expand(server.cwd)) : undefined;
+  const child = spawn(expand(server.command), (server.args ?? []).map(expand), { stdio: "inherit", env, cwd });
   for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(sig, () => child.kill(sig));
   child.on("error", (e) => {
     console.error(`claude-remote: cannot start MCP server ${name}: ${e.message}`);
@@ -318,20 +362,40 @@ function markdownUnder(dir) {
 }
 
 /**
- * The instruction files Claude Code would load for root, in its order: the user's ~/.claude/CLAUDE.md and rules, then
- * the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md and .claude/rules, with AGENTS.md where a directory has
- * no CLAUDE.md. dirs adds the files of those subdirectories and the directories between.
- * @param {string} root @param {string[]} dirs
+ * The directories between root and the repository root above it (the nearest ancestor with .git), from the top down,
+ * without root. Codex and Antigravity load instruction files from each. Empty when root is not inside a repository.
+ * @param {string} root @returns {string[]}
+ */
+function repoAncestors(root) {
+  const up = [];
+  for (let dir = root; !existsSync(join(dir, ".git")); ) {
+    const parent = dirname(dir);
+    if (parent === dir) return [];
+    up.unshift(parent);
+    dir = parent;
+  }
+  return up;
+}
+
+/**
+ * The instruction files the agent would load for root, in its order. dirs adds the files of those subdirectories and
+ * the directories between.
+ * - claude: the user's ~/.claude/CLAUDE.md and rules, then the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md
+ *   and .claude/rules, with AGENTS.md where a directory has no CLAUDE.md, and @imports inlined.
+ * - codex: $CODEX_HOME (~/.codex) AGENTS.override.md or AGENTS.md, then in each directory from the repository root
+ *   down, AGENTS.override.md or AGENTS.md.
+ * - agy: ~/.gemini/GEMINI.md, then in each directory from the repository root down, GEMINI.md and AGENTS.md.
+ * @param {string} root @param {string[]} dirs @param {Agent} [agent]
  * @returns {{ label: string, path: string, kind: "user" | "project" | "local", content: string }[]}
  */
-function instructions(root, dirs = []) {
+function instructions(root, dirs = [], agent = "claude") {
   const home = userHome();
   const slash = (/** @type {string} */ p) => p.replaceAll("\\", "/");
   /** @type {{ label: string, path: string, kind: "user" | "project" | "local", content: string }[]} */
   const found = [];
   const seen = new Set();
-  /** @param {string} path */
-  const add = (path) => {
+  /** @param {string} path @param {"user" | "project"} [as] */
+  const add = (path, as) => {
     let real;
     let text;
     try {
@@ -345,10 +409,39 @@ function instructions(root, dirs = []) {
     const label = slash(path).startsWith(`${slash(root)}/`)
       ? slash(relative(root, path))
       : slash(path).replace(slash(home), "~");
-    const kind = !label.startsWith("~/") ? (label.endsWith("CLAUDE.local.md") ? "local" : "project") : "user";
-    found.push({ label, path: slash(path), kind, content: expandImports(text, dirname(real)).trim() });
+    const kind = as ?? (!label.startsWith("~/") ? (label.endsWith("CLAUDE.local.md") ? "local" : "project") : "user");
+    // Only Claude Code resolves @imports.
+    const content = agent === "claude" ? expandImports(text, dirname(real)) : text;
+    found.push({ label, path: slash(path), kind, content: content.trim() });
     return true;
   };
+  /** The directories from root down to each of dirs, skipping those outside root. */
+  const below = () => {
+    const out = [];
+    for (const dir of dirs) {
+      const rel = relative(root, resolve(root, dir));
+      if (rel.startsWith("..") || isAbsolute(rel)) continue;
+      const parts = rel.split(/[\\/]/).filter(Boolean);
+      for (let i = 1; i <= parts.length; i++) out.push(join(root, ...parts.slice(0, i)));
+    }
+    return out;
+  };
+  if (agent === "codex") {
+    const codexHome = process.env.CODEX_HOME || join(home, ".codex");
+    if (!add(join(codexHome, "AGENTS.override.md"), "user")) add(join(codexHome, "AGENTS.md"), "user");
+    for (const dir of [...repoAncestors(root), root, ...below()]) {
+      if (!add(join(dir, "AGENTS.override.md"), "project")) add(join(dir, "AGENTS.md"), "project");
+    }
+    return found;
+  }
+  if (agent === "agy") {
+    add(join(home, ".gemini", "GEMINI.md"), "user");
+    for (const dir of [...repoAncestors(root), root, ...below()]) {
+      add(join(dir, "GEMINI.md"), "project");
+      add(join(dir, "AGENTS.md"), "project");
+    }
+    return found;
+  }
   /** @param {string} dir @param {boolean} isRoot */
   const project = (dir, isRoot) => {
     const claude = [add(join(dir, "CLAUDE.md")), isRoot && add(join(dir, ".claude", "CLAUDE.md"))].some(Boolean);
@@ -359,47 +452,55 @@ function instructions(root, dirs = []) {
   for (const rule of markdownUnder(join(home, ".claude", "rules"))) add(rule);
   project(root, true);
   for (const rule of markdownUnder(join(root, ".claude", "rules"))) add(rule);
-  for (const dir of dirs) {
-    const rel = relative(root, resolve(root, dir));
-    if (rel.startsWith("..") || isAbsolute(rel)) continue;
-    const parts = rel.split(/[\\/]/).filter(Boolean);
-    for (let i = 1; i <= parts.length; i++) project(join(root, ...parts.slice(0, i)), false);
-  }
+  for (const dir of below()) project(dir, false);
   return found;
 }
 
 /**
- * The instruction files as one Markdown file for the local snapshot that Claude Code loads as CLAUDE.md.
- * @param {ReturnType<typeof instructions>} found @returns {string}
+ * The instruction files as one Markdown file for the local snapshot the agent loads as an instruction file.
+ * @param {ReturnType<typeof instructions>} found @param {Agent} [agent] @returns {string}
  */
-function renderInstructions(found) {
+function renderInstructions(found, agent = "claude") {
   if (!found.length) return "";
+  const a = AGENTS[agent];
   const head = [
     "# Remote project instructions",
-    "These files were written for sessions that run on the remote host. Every tool, command, script, package manager, path and environment variable they name exists on the remote host only. Run each of them through mcp__remote__bash, and read or edit files through the mcp__fs__* tools. Never run, install or look for any of them on the local machine, even where a file says to run it locally or names a tool that the local machine also has.",
-    "Where a tool they name is also an MCP server or MCP tool in this session (the same name, or plainly the same tool), call that MCP tool instead of running the command through mcp__remote__bash: it is the same tool, already set up for the remote project.",
-    "The files below are as they were when the user last loaded them: at session start, or with /remote-context. Follow them as you would CLAUDE.md.",
+    `These files were written for sessions that run on the remote host. Every tool, command, script, package manager, path and environment variable they name exists on the remote host only. Run each of them through ${a.bash}, and read or edit files through ${a.fs}. Never run, install or look for any of them on the local machine, even where a file says to run it locally or names a tool that the local machine also has.`,
+    `Where a tool they name is also an MCP server or MCP tool in this session (the same name, or plainly the same tool), call that MCP tool instead of running the command through ${a.bash}: it is the same tool, already set up for the remote project.`,
+    `The files below are as they were when the user last loaded them: ${a.refresh}. Follow them as you would ${a.doc}.`,
   ].join("\n\n");
   return `${[head, ...found.map((f) => `## ${f.label} (${f.path})\n\n${f.content}`)].join("\n\n")}\n`;
 }
 
 if (process.argv[2] === "list-mcp") {
-  const servers = claudeJsonServers(process.argv[3]);
+  const agent = agentOf(process.argv[4]);
+  const servers = configServers(process.argv[3], agent);
   /** @param {Record<string, any>} scope */
   const list = (scope) =>
     Object.fromEntries(
       Object.entries(scope).map(([name, { command, args, env, ...rest }]) => [name, command ? { ...rest } : rest]),
     );
   const root = process.argv[3];
-  const files = root ? renderInstructions(instructions(root)) : "";
+  const files = root ? renderInstructions(instructions(root, [], agent), agent) : "";
   process.stdout.write(JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files }));
 }
+
+/** @type {Record<Agent, string>} */
+const CONTEXT_DESCRIPTIONS = {
+  claude:
+    "Read the remote project's instruction files as Claude Code would load them: the user's ~/.claude/CLAUDE.md and rules, the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md, .claude/rules, and AGENTS.md where a directory has no CLAUDE.md, with @imports resolved, as JSON: { files: [{ label, path, kind }], markdown }. The session loads a snapshot of them as CLAUDE.md that the user refreshes with /remote-context; this tool only reads.",
+  codex:
+    "Read the remote project's instruction files as Codex would load them: ~/.codex/AGENTS.override.md or AGENTS.md, then AGENTS.override.md or AGENTS.md in each directory from the repository root down to the project, as JSON: { files: [{ label, path, kind }], markdown }. The session loads a snapshot of them taken at launch; this tool only reads.",
+  agy: "Read the remote project's instruction files as Antigravity would load them: ~/.gemini/GEMINI.md, then GEMINI.md and AGENTS.md in each directory from the repository root down to the project, as JSON: { files: [{ label, path, kind }], markdown }. The session loads a snapshot of them taken at launch; this tool only reads.",
+};
 
 if (process.argv[2] === "bash") {
   const host = process.argv[3] || hostname();
   const envCmd = process.argv[4];
   const root = process.cwd();
-  // Loads while Claude Code starts up; the first bash call waits for it.
+  const agent = agentOf(process.env.CLAUDE_REMOTE_AGENT);
+  const a = AGENTS[agent];
+  // Loads while the agent starts up; the first bash call waits for it.
   const ready = loadEnv(envCmd);
   let warned = false;
   const secrets = envCmd
@@ -409,26 +510,26 @@ if (process.argv[2] === "bash") {
     {
       name: "claude-remote",
       version: "0.2.0",
-      instructions: `bash runs on SSH host ${host} in ${root}. File operations go through the mcp__fs__* tools, which run on the same host. Search with rg, grep or find through bash.${secrets}`,
+      instructions: `bash runs on SSH host ${host} in ${root}. File operations go through ${a.fs}, which run on the same host. Search with rg, grep or find through bash.${secrets}`,
     },
     {
       context: {
-        description: `Read the remote project's instruction files as Claude Code would load them: the user's ~/.claude/CLAUDE.md and rules, the project's CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md, .claude/rules, and AGENTS.md where a directory has no CLAUDE.md, with @imports resolved, as JSON: { files: [{ label, path, kind }], markdown }. The session loads a snapshot of them as CLAUDE.md that the user refreshes with /remote-context; this tool only reads.`,
+        description: CONTEXT_DESCRIPTIONS[agent],
         inputSchema: {
           type: "object",
           properties: {
             dirs: {
               type: "array",
               items: { type: "string" },
-              description: "Subdirectories, relative to the project root, whose CLAUDE.md files to add",
+              description: `Subdirectories, relative to the project root, whose ${a.doc} files to add`,
             },
           },
         },
         run: async ({ dirs }) => {
           const list = Array.isArray(dirs) ? dirs.filter((d) => typeof d === "string") : [];
-          const found = instructions(root, list);
+          const found = instructions(root, list, agent);
           const files = found.map(({ label, path, kind }) => ({ label, path, kind }));
-          return reply(JSON.stringify({ files, markdown: renderInstructions(found) }));
+          return reply(JSON.stringify({ files, markdown: renderInstructions(found, agent) }));
         },
       },
       bash: {

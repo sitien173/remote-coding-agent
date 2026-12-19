@@ -5,6 +5,9 @@ import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
 import { login, q, type Remote, run, sshArgv, sshStdio } from "./remote.ts";
+import type { Agent } from "./remote-server.mjs";
+
+export type { Agent };
 
 /**
  * Project files and directories Claude Code reads from disk. Instruction files (CLAUDE.md, AGENTS.md, rules) are not
@@ -43,7 +46,7 @@ const CONFLICTING_PLUGINS = ["filetree@claude-code-filetree"];
 /** File tools: the official filesystem MCP server, run on the remote host over one SSH session. */
 const FS_PACKAGE = "@modelcontextprotocol/server-filesystem@2.4.3";
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 interface McpServer {
   command?: string;
   args?: string[];
@@ -55,8 +58,10 @@ interface Hook {
   args?: string[];
 }
 
-export function paths(r: Remote) {
-  const base = process.env.CLAUDE_REMOTE_HOME ?? join(homedir(), ".claude-remote");
+/** Local files for a remote project. Codex and Antigravity sessions live in a subdirectory named after the agent. */
+export function paths(r: Remote, agent: Agent = "claude") {
+  const home = process.env.CLAUDE_REMOTE_HOME ?? join(homedir(), ".claude-remote");
+  const base = agent === "claude" ? home : join(home, agent);
   const slug = `${r.host}${r.root}`.replace(/[^\w.-]+/g, "_");
   return {
     mirror: join(base, slug),
@@ -76,10 +81,11 @@ function remoteCommand(r: Remote, script: string): string {
   return [...sshArgv(r.host), remote].map(q).join(" ");
 }
 
-const readJson = (file: string): Json => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Json) : {});
+export const readJson = (file: string): Json =>
+  existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Json) : {};
 
 /** Replaces dest with the files that exist in the remote r.root. Returns what tar skipped, such as broken symlinks. */
-async function pull(r: Remote, files: string[], dest: string): Promise<string> {
+export async function pull(r: Remote, files: string[], dest: string): Promise<string> {
   const pack = `set --; for f in ${files.join(" ")}; do if [ -e "$f" ]; then set -- "$@" "$f"; fi; done; if [ $# -gt 0 ]; then tar -czhf - "$@"; fi`;
   const res = await run(r, pack);
   // tar still writes the archive when it skips an unreadable file or a broken symlink.
@@ -95,8 +101,8 @@ async function pull(r: Remote, files: string[], dest: string): Promise<string> {
   return res.code ? res.stderr.toString("utf8").trim() : "";
 }
 
-/** Makes every command hook in a synced settings file run on the remote host. */
-function rewriteHooks(r: Remote, file: string): void {
+/** Makes every command hook in a synced settings file run on the remote host. Codex's hooks.json has the same shape. */
+export function rewriteHooks(r: Remote, file: string): void {
   if (!existsSync(file)) return;
   const settings = JSON.parse(readFileSync(file, "utf8")) as { hooks?: Record<string, { hooks?: Hook[] }[]> };
   for (const groups of Object.values(settings.hooks ?? {})) {
@@ -121,17 +127,20 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
   return servers;
 }
 
-type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json>; instructions?: string };
+export type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json>; instructions?: string };
 
 /**
  * Reads the remote home directory, copies remote-server.mjs to ~/.cache/claude-remote on the remote host, named by
- * its content hash so an unchanged file is not sent again, and lists the MCP servers of the remote ~/.claude.json.
- * One SSH round trip.
+ * its content hash so an unchanged file is not sent again, lists the MCP servers of the agent's remote user config
+ * (~/.claude.json for Claude Code) and renders the instruction files the agent would load. One SSH round trip.
  */
-async function prepareHost(r: Remote): Promise<{ home: string; server: string; claudeJson: ClaudeJsonServers }> {
+export async function prepareHost(
+  r: Remote,
+  agent: Agent = "claude",
+): Promise<{ home: string; server: string; claudeJson: ClaudeJsonServers }> {
   const code = readFileSync(REMOTE_SERVER);
   const name = `.cache/claude-remote/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
-  const list = login(`exec node "$HOME"/${name} list-mcp ${q(r.root)}`);
+  const list = login(`exec node "$HOME"/${name} list-mcp ${q(r.root)}${agent === "claude" ? "" : ` ${agent}`}`);
   const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/claude-remote && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
   const res = await run({ host: r.host, root: "" }, script, { input: code });
   const [home, ...rest] = res.stdout.toString("utf8").split("\n");
@@ -141,6 +150,45 @@ async function prepareHost(r: Remote): Promise<{ home: string; server: string; c
     claudeJson = JSON.parse(rest.join("\n") || "{}");
   } catch {}
   return { home: home.trim(), server: posix.join(home.trim(), name), claudeJson };
+}
+
+/** Variables the local harness server needs to find the remote project again. */
+function localEnv(r: Remote, agent: Agent): Record<string, string> {
+  const env: Record<string, string> = { CLAUDE_REMOTE_HOST: r.host, CLAUDE_REMOTE_ROOT: r.root };
+  if (agent !== "claude") env.CLAUDE_REMOTE_AGENT = agent;
+  for (const k of ["CLAUDE_REMOTE_SSH", "CLAUDE_REMOTE_HOME", "CLAUDE_REMOTE_ENV"]) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * The three servers every session gets, in the neutral { command, args, env } shape each agent's config takes:
+ * remote (bash and context, on the remote host over one SSH session), fs (the filesystem MCP server, on the remote
+ * host) and local (sync_context, on the client, because it writes the local mirror).
+ */
+export function harnessServers(r: Remote, home: string, server: string, agent: Agent) {
+  const envCmd = process.env.CLAUDE_REMOTE_ENV;
+  // It loads CLAUDE_REMOTE_ENV itself, and falls back to the login environment when that fails.
+  const remote = sshStdio(
+    r,
+    {
+      command: "node",
+      args: [server, "bash", r.host, ...(envCmd ? [envCmd] : [])],
+      ...(agent === "claude" ? {} : { env: { CLAUDE_REMOTE_AGENT: agent } }),
+    },
+    { userEnv: false },
+  ) as { command: string; args: string[] };
+  // A global install starts faster than npx. Allowed: the project, the remote home for user skills, and /tmp.
+  const fsStart = `command -v mcp-server-filesystem >/dev/null 2>&1 && exec mcp-server-filesystem "$@" || exec npx -y ${FS_PACKAGE} "$@"`;
+  const fs = sshStdio(
+    r,
+    { command: "sh", args: ["-c", fsStart, "sh", ...new Set([r.root, home || r.root, "/tmp"])] },
+    { userEnv: false },
+  ) as { command: string; args: string[] };
+  const local = { command: process.execPath, args: [MCP_ENTRY], env: localEnv(r, agent) };
+  return { remote, fs, local };
 }
 
 /**
@@ -232,35 +280,13 @@ export async function syncContext(r: Remote) {
   };
   rmSync(join(mirror, ".mcp.json"), { force: true });
 
-  const env: Record<string, string> = { CLAUDE_REMOTE_HOST: r.host, CLAUDE_REMOTE_ROOT: r.root };
-  for (const k of ["CLAUDE_REMOTE_SSH", "CLAUDE_REMOTE_HOME", "CLAUDE_REMOTE_ENV"]) {
-    const v = process.env[k];
-    if (v) env[k] = v;
-  }
+  const harness = harnessServers(r, home, server, "claude");
   // bash: one SSH session to a server on the remote host. Claude Code aborts idle stdio tool calls after 30 minutes;
   // a per-server timeout above the 60 minute bash limit lifts that.
-  servers.remote = sshStdio(
-    r,
-    {
-      command: "node",
-      args: [server, "bash", r.host, ...(process.env.CLAUDE_REMOTE_ENV ? [process.env.CLAUDE_REMOTE_ENV] : [])],
-      timeout: 3_660_000,
-    },
-    // It loads CLAUDE_REMOTE_ENV itself, and falls back to the login environment when that fails.
-    { userEnv: false },
-  );
+  servers.remote = { ...harness.remote, timeout: 3_660_000 };
   // sync_context writes the local mirror, so it runs on the client.
-  servers["claude-remote"] = { command: process.execPath, args: [MCP_ENTRY], env };
-  // A global install starts faster than npx. Allowed: the project, the remote home for user skills, and /tmp.
-  const fsStart = `command -v mcp-server-filesystem >/dev/null 2>&1 && exec mcp-server-filesystem "$@" || exec npx -y ${FS_PACKAGE} "$@"`;
-  servers.fs = sshStdio(
-    r,
-    {
-      command: "sh",
-      args: ["-c", fsStart, "sh", ...new Set([r.root, home || r.root, "/tmp"])],
-    },
-    { userEnv: false },
-  );
+  servers["claude-remote"] = harness.local;
+  servers.fs = harness.fs;
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: servers }, null, 2));
   const plugin = remotePlugins(r, plugins, enabledPlugins);
   return {

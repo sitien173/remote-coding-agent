@@ -1,7 +1,7 @@
 {
   "name": "claude-remote",
   "version": "0.1.0",
-  "description": "Run a local Claude Code session against a project on a remote machine over SSH",
+  "description": "Run a local Claude Code, Codex or Antigravity CLI session against a project on a remote machine over SSH",
   "type": "module",
   "packageManager": "pnpm@11.2.2",
   "license": "Apache-2.0",
@@ -9,7 +9,9 @@
     "node": ">=22.18"
   },
   "bin": {
-    "claude-remote": "src/cli.ts"
+    "claude-remote": "src/cli.ts",
+    "codex-remote": "src/codex-cli.ts",
+    "agy-remote": "src/agy-cli.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
