@@ -108,3 +108,112 @@ who can edit a remote repository's `.claude/settings.json` could choose code tha
   needs client credentials for private marketplaces; left out until needed.
 - Whether `<name>@inline` losing saved options and data matters for the plugins in real use; if it does, a
   session-scoped `CLAUDE_CONFIG_DIR` is the alternative to evaluate, at the cost of the client's login and settings.
+
+## Codex and Antigravity (research, 2026-12-19)
+
+Tested with Codex CLI 0.179.0 and Antigravity CLI 1.6.1 on a Windows client, each in a throwaway home or workspace
+(Codex: `CODEX_HOME` in a temporary directory; Antigravity: a temporary workspace and `agy acp`, which starts a
+session without a prompt). Sources: developers.openai.com/plugins/build/plugins, antigravity.google/docs/plugins and
+/docs/build-plugins.
+
+### How each agent scopes plugins
+
+| | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Scopes | user, project, local | user (`~/.codex/config.toml`), project (`.codex/config.toml`, trusted projects only) | global (`~/.gemini/config/plugins/<name>/`), workspace (`.agents/plugins/<name>/`, `.agents/plugins.json`) |
+| Marketplaces | `known_marketplaces.json`, `extraKnownMarketplaces` | `[marketplaces.<name>]` with `source_type`, `source`; repo `.agents/plugins/marketplace.json`; personal `~/.agents/plugins/marketplace.json` | `antigravity-plugins-official`, `antigravity-plugins-partners`, GitHub URLs, local folders |
+| Installed files | `~/.claude/plugins/cache/<m>/<p>/<v>` | `~/.codex/plugins/cache/<m>/<p>/<v>` | the plugin folder itself |
+| On or off | `enabledPlugins` per settings file | `[plugins."<p>@<m>"] enabled` | `agy plugin enable/disable`; storage not documented |
+| Manifest | `.claude-plugin/plugin.json` | `plugin.json` or `.codex-plugin/plugin.json`; reads Claude manifests too | `plugin.json` or `.antigravity-plugin/plugin.json` |
+| MCP servers | `.mcp.json` or manifest | `.mcp.json` / `mcp.json` | `mcp_config.json` (native), `mcp.json` |
+| Plugin paths | `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}` | `PLUGIN_ROOT`, `PLUGIN_DATA` (and the Claude names) in hooks | `${PLUGIN_ROOT}`, `${PLUGIN_DATA}` in MCP args, cwd, env; the Claude names too |
+| Load for one session | `--plugin-dir` | no flag; see below | a plugin folder in the workspace's `.agents/plugins/` |
+
+### Findings
+
+1. **Codex, `-c` is not enough.** `-c marketplaces.<m>...` declares a marketplace for one run without writing
+   `config.toml`, but `-c plugins."<p>@<m>".enabled=true` does not make a plugin load, with or without its files in
+   the cache.
+2. **Codex, a profile file is.** With the plugin in `$CODEX_HOME/plugins/cache/<m>/<p>/<v>/` and
+   `[plugins."<p>@<m>"] enabled = true` in `$CODEX_HOME/<name>.config.toml`, `codex -p <name>` loads it exactly as a
+   real install does (checked with `codex debug prompt-input`, which prints the model's input without calling it).
+   `config.toml` is not created or changed. No `[marketplaces]` entry is needed, and one that points at a missing
+   folder is ignored, so the remote's Git marketplaces are never fetched.
+3. **Codex, no surprise installs.** A marketplace declared with `-c` whose plugin has `INSTALLED_BY_DEFAULT` did not
+   install anything. A marketplace file in the working directory was not picked up.
+4. **Antigravity, workspace plugins load.** A plugin folder in the workspace's `.agents/plugins/` shows its skills in
+   an `agy acp` session; the same workspace without it does not. Nothing under `~/.gemini/config` changed. It loaded
+   in an untrusted workspace too.
+5. **Antigravity, plugin MCP servers not checked.** The test machine was not signed in, and Antigravity starts plugin
+   MCP servers only for a signed-in user.
+6. **Antigravity knows Claude plugins.** The binary reads `.agents/plugins.json`, `~/.gemini/config/plugins`,
+   `${CLAUDE_PLUGIN_ROOT}` and `~/.claude/plugins/installed_plugins.json` (for `agy plugin import claude`).
+
+### Proposed design
+
+The remote host stays the source of truth, read with its own CLI where it has one (`codex plugin list --json`,
+`agy plugin list --json` in the project), so the harness needs no TOML parser and no guess at Antigravity's state file.
+
+- **Antigravity:** copy each enabled remote plugin (global and workspace) into the mirror's `.agents/plugins/<name>/`.
+  Session-scoped by construction, nothing written to `~/.gemini`. Rewrite `mcp_config.json` stdio servers to run over
+  SSH with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` set to the remote paths, and `hooks.json` to run on the remote host
+  as the project's hooks already do.
+- **Codex:** copy each enabled remote plugin into `~/.codex/plugins/cache/<prefix><m>/<p>/<v>/` under a marketplace
+  name of the harness's own, so the user's installs are never overwritten, and list it in a per-mirror profile file,
+  `~/.codex/remote-coding-<mirror>.config.toml`, passed with `-p`. Rewrite stdio MCP servers the same way.
+- **Approval:** when every server and hook of a plugin runs on the remote host, and local shell and file tools are
+  already off in these sessions, nothing from the plugin runs on the client, so approval could be skipped for Codex and
+  Antigravity. Claude keeps it: Claude plugins can bring mods, which run on the client.
+
+Costs and open points:
+
+- Codex writes: the cache folders and one profile file in `~/.codex`. `config.toml` stays untouched.
+- `codex-remote -- -p <yours>` would clash with the harness's profile: Codex takes one `-p`.
+- Antigravity plugin MCP servers need a test with a signed-in client.
+
+### Antigravity: done 2026-12-19
+
+- The remote helper's `list-mcp ... agy` adds `agyPlugins`: the remote's global plugins from `agy plugin list --json`
+  (or, without the CLI, the folders in `~/.gemini/config/plugins`) with their on or off state, and the workspace plugins in
+  `<root>/.agents/plugins`.
+- `.agents/plugins` is mirrored with the rest of `.agents/`. Enabled global plugins are copied next to them, unless a
+  workspace plugin has the same folder name. Names with separators or dot names are refused and reported.
+- Each mirrored plugin's `mcp_config.json` and `mcp.json` stdio servers run over SSH, wrapped like Claude's own-files
+  servers: `${PLUGIN_ROOT}`, `${PLUGIN_DATA}` and the Claude names become the remote paths and are set as variables, and
+  the data folder is created first. A relative `cwd` is taken from the plugin root; no `cwd` means the project.
+  `localhost` URL servers get a tunnel. `hooks.json` (native or Agent Plugins format) runs on the remote host in the
+  project, with the same variables exported.
+- No approval step and no store: the copies are rewritten on each sync, and nothing from them runs on the client.
+
+Still open:
+
+- `PLUGIN_DATA` is a guess, `~/.gemini/config/plugin_data/<name>` on the remote host; Antigravity's own location is not
+  documented.
+- Plugin MCP servers are untested in a real session (they need a signed-in client).
+- The client's own global Antigravity plugins still load and run locally; which copy wins when one has the same name as a
+  mirrored plugin is not known.
+- `.agents/plugins.json` is not handled.
+
+### Codex: done 2026-12-19
+
+- The remote helper's `list-mcp ... codex` adds `codexPlugins`: the installed and enabled plugins `codex plugin list --json`
+  reports in the project, each with its cache folder (`<CODEX_HOME>/plugins/cache/<m>/<p>/<version>`, or the newest
+  folder there when that version is gone) and a data folder. Plugins with `source: "remote"` are left out: OpenAI hosts
+  them and Codex installs them per account, so the client has its own.
+- Each one is fetched fresh on every start into `<CODEX_HOME>/plugins/cache/remote-coding-<host>-<m>/<p>/<version>/`,
+  rewritten in a staging folder and swapped in. MCP servers in `.mcp.json`, `mcp.json` and the file the manifest names
+  run over SSH as for Antigravity; hooks in `hooks/hooks.json` (or the manifest's file) run on the remote host in the
+  project with `PLUGIN_ROOT`, `PLUGIN_DATA` and the Claude names exported.
+- `<CODEX_HOME>/remote-coding-<host>-<hash of the mirror>.config.toml` turns the copies on and goes to Codex as `-p`.
+  With no plugins it is removed and no `-p` is passed. A `-p` or `--profile` of the user's wins, with a notice.
+- No approval step, as agreed: nothing from the plugins runs on the client.
+
+Still open:
+
+- `PLUGIN_DATA` is a guess, `<CODEX_HOME>/plugins/data/<name>-<marketplace>` on the remote host. The binary names a
+  `plugins/data` root; the folder name under it is not confirmed.
+- Not yet tried in a real Codex session against a real host. Codex requires an Agent Plugins (`mcp.json`) stdio
+  command to be a bare executable name, which `ssh` is; a `REMOTE_CODING_SSH` with a path in it may be refused there.
+- The client's own plugins still load next to the copies; one installed on both sides shows up twice.
+- A plugin whose files changed on the remote is copied again on the next start; a running session keeps the files it
+  loaded until then.

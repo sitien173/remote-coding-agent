@@ -1,10 +1,10 @@
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, posix, relative, resolve } from "node:path";
 import { type Remote, sshStdio } from "./remote.ts";
 
 type Json = Record<string, unknown>;
-interface Server {
+export interface Server {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -13,7 +13,7 @@ interface Server {
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** A server that runs files from the plugin itself must stay local: those files are not on the remote host. */
-const USES_PLUGIN_FILES = /\$\{CLAUDE_PLUGIN_(ROOT|DATA)\}/;
+const USES_PLUGIN_FILES = /\$\{(CLAUDE_)?PLUGIN_(ROOT|DATA)\}/;
 
 export const configDir = () => process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
 
@@ -190,24 +190,63 @@ export function remotePlugins(
 }
 
 /**
- * A server that runs the plugin's own files, pointed at the remote install: the placeholders become the remote paths, and
- * the server gets them as CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA too, as Claude Code would set them. The data
- * directory is created first, as Claude Code does.
+ * Points one MCP config file of a plugin copied from the remote host at the remote install, in place: stdio servers run
+ * over SSH there (see onRemoteFiles), a relative cwd from the plugin root and none from the project, and URLs on
+ * localhost go to forward for a tunnel. Takes { mcpServers: {...} } and the flat map Claude plugins also use.
  */
-function onRemoteFiles(server: Server & { command: string }, root: string, data: string): Server & { command: string } {
-  const sub = (s: string) =>
-    s.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, () => root).replace(/\$\{CLAUDE_PLUGIN_DATA\}/g, () => data);
+export function pluginServersOnRemote(
+  r: Remote,
+  file: string,
+  root: string,
+  data: string,
+  forward: (url: string) => void,
+): void {
+  if (!existsSync(file)) return;
+  const spec = JSON.parse(readFileSync(file, "utf8")) as Json;
+  const servers = (spec.mcpServers && typeof spec.mcpServers === "object" ? spec.mcpServers : spec) as Record<
+    string,
+    unknown
+  >;
+  const sub = (s: string) => subPluginPaths(s, root, data);
+  for (const [key, value] of Object.entries(servers)) {
+    if (!value || typeof value !== "object") continue;
+    const s = value as Json;
+    const url = s.url ?? s.serverUrl;
+    if (typeof url === "string") {
+      forward(sub(url));
+      continue;
+    }
+    if (typeof s.command !== "string") continue;
+    const { cwd, ...rest } = s;
+    const dir = typeof cwd === "string" ? sub(cwd) : undefined;
+    const at = dir === undefined ? r.root : dir.startsWith("/") ? dir : posix.join(root, dir);
+    const wrapped = onRemoteFiles({ ...rest, command: s.command } as Server & { command: string }, root, data);
+    servers[key] = sshStdio({ host: r.host, root: at }, wrapped as never);
+  }
+  writeFileSync(file, JSON.stringify(spec, null, 2));
+}
+
+/** Replaces the plugin path placeholders, Claude Code's and the plain ones Codex and Antigravity use. */
+export const subPluginPaths = (s: string, root: string, data: string) =>
+  s.replace(/\$\{(?:CLAUDE_)?PLUGIN_ROOT\}/g, () => root).replace(/\$\{(?:CLAUDE_)?PLUGIN_DATA\}/g, () => data);
+
+/**
+ * A server that runs the plugin's own files, pointed at the remote install: the placeholders become the remote paths, and
+ * the server gets them as PLUGIN_ROOT and PLUGIN_DATA, and the CLAUDE_ names, too, as the agents would set them. The data
+ * directory is created first, as the agents do.
+ */
+export function onRemoteFiles(
+  server: Server & { command: string },
+  root: string,
+  data: string,
+): Server & { command: string } {
+  const sub = (s: string) => subPluginPaths(s, root, data);
   const env = Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, sub(v)]));
+  const paths = { PLUGIN_ROOT: root, PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data };
   return {
     ...server,
     command: "sh",
-    args: [
-      "-c",
-      'mkdir -p "$CLAUDE_PLUGIN_DATA" && exec "$@"',
-      "sh",
-      sub(server.command),
-      ...(server.args ?? []).map(sub),
-    ],
-    env: { ...env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data },
+    args: ["-c", 'mkdir -p "$PLUGIN_DATA" && exec "$@"', "sh", sub(server.command), ...(server.args ?? []).map(sub)],
+    env: { ...env, ...paths },
   };
 }

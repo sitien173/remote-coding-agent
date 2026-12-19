@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { AGY_ALLOW, AGY_DENY, syncAgy } from "../src/agy.ts";
-import { codexArgs, syncCodex, toml } from "../src/codex.ts";
+import { codexArgs, codexHome, syncCodex, toml } from "../src/codex.ts";
 import { setting } from "../src/remote.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
@@ -20,6 +20,11 @@ const env = {
   // Keep the real ~/.codex and ~/.gemini out of the tests.
   CODEX_HOME: join(fakeHome, ".codex"),
   AGY_REMOTE_CONFIG_DIR: tmp("crh-agy-config-"),
+  // The "remote" agy and codex that list plugins, so the real ones are never asked.
+  AGY_REMOTE_AGY: `node ${fwd(join(import.meta.dirname, "fake-plugin-cli.mjs"))} CRH_FAKE_AGY_LIST`,
+  CRH_FAKE_AGY_LIST: join(fakeHome, "agy-plugins.json"),
+  CODEX_REMOTE_CODEX: `node ${fwd(join(import.meta.dirname, "fake-plugin-cli.mjs"))} CRH_FAKE_CODEX_LIST`,
+  CRH_FAKE_CODEX_LIST: join(fakeHome, "codex-plugins.json"),
 };
 Object.assign(process.env, env);
 // The user's own shell setting would change how servers start; these tests use the login shell.
@@ -237,4 +242,170 @@ test("syncAgy and syncCodex work on a project with no agent files", async () => 
   assert.ok(existsSync(join(agy.mirror, "GEMINI.md")));
   const codex = await syncCodex({ host: "fake", root });
   assert.deepEqual(Object.keys(codex.servers).sort(), ["fs", "harness", "remote"]);
+});
+
+test("syncAgy brings workspace and enabled global Antigravity plugins, their servers and hooks run remotely", async () => {
+  const { root } = repo("crh-agy-plugins-");
+  const PLUGIN_ROOT = ["$", "{PLUGIN_ROOT}"].join("");
+  const plugin = (dir: string, files: Record<string, unknown>) => {
+    mkdirSync(dir, { recursive: true });
+    for (const [name, body] of Object.entries(files))
+      writeFileSync(join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+  };
+  // A workspace plugin in the native format.
+  const wp = join(root, ".agents/plugins/wp");
+  plugin(wp, {
+    "plugin.json": { name: "wp" },
+    "mcp_config.json": {
+      mcpServers: { wsrv: { command: "sh", args: ["-c", `echo "${PLUGIN_ROOT}|$PLUGIN_DATA|$(pwd)"`] } },
+    },
+    "hooks.json": {
+      hooks: {
+        SessionStart: [
+          { command: "sh", args: ["-c", 'pwd > ../../../wp-hook-dir.txt; echo "$PLUGIN_ROOT" > ../../../wp-hook.txt'] },
+        ],
+      },
+    },
+  });
+  // Global plugins: one on, in the Agent Plugins format; one off; one with a name the harness will not write; and one
+  // named like the workspace plugin, which loses.
+  const globals = join(fakeHome, ".gemini/config/plugins");
+  plugin(join(globals, "g1"), {
+    "plugin.json": { name: "g1" },
+    "s.js": 'console.log("g1 " + process.env.CLAUDE_PLUGIN_ROOT.endsWith("/g1"))',
+    "mcp.json": {
+      mcpServers: {
+        gsrv: { type: "stdio", command: "node", args: [`${PLUGIN_ROOT}/s.js`] },
+        gweb: { type: "streamable-http", url: "http://127.0.0.1:9944/mcp" },
+      },
+    },
+  });
+  plugin(join(globals, "g2"), { "plugin.json": { name: "g2" } });
+  plugin(join(globals, "other-wp"), { "plugin.json": { name: "wp" }, "global.txt": "global" });
+  const list = [
+    { name: "g1", enabled: true, path: fwd(join(globals, "g1")) },
+    { name: "g2", enabled: false, path: fwd(join(globals, "g2")) },
+    { name: "../evil", enabled: true, path: fwd(join(globals, "g2")) },
+    { name: "wp", enabled: true, path: fwd(join(globals, "other-wp")) },
+  ];
+  writeFileSync(env.CRH_FAKE_AGY_LIST, JSON.stringify(list));
+  try {
+    const { mirror, forwards, plugins, notices } = await syncAgy({ host: "fake", root });
+    const dir = join(mirror, ".agents/plugins");
+    assert.deepEqual(plugins.sort(), ["g1", "wp"]);
+    assert.ok(!existsSync(join(dir, "wp/global.txt")), "the workspace plugin wins");
+    assert.ok(existsSync(join(dir, "g1/s.js")));
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /\.\.\/evil: unusable plugin name/);
+    assert.ok(forwards.includes(9944));
+
+    const ws = JSON.parse(readFileSync(join(dir, "wp/mcp_config.json"), "utf8")).mcpServers.wsrv;
+    const [pluginRoot, data, cwd] = run(ws).stdout.trim().split("|");
+    assert.match(pluginRoot, /\/app\/\.agents\/plugins\/wp$/);
+    assert.match(fwd(data), /\.gemini\/config\/plugin_data\/wp$/);
+    // Git Bash prints the temporary directory as /tmp, so look it up under the fake home.
+    assert.ok(existsSync(join(fakeHome, ".gemini/config/plugin_data/wp")), "the data directory is created");
+    assert.match(cwd, /\/app$/);
+
+    const g = JSON.parse(readFileSync(join(dir, "g1/mcp.json"), "utf8")).mcpServers;
+    assert.equal(g.gsrv.type, "stdio");
+    assert.equal(run(g.gsrv).stdout, "g1 true\n");
+    assert.equal(g.gweb.url, "http://127.0.0.1:9944/mcp");
+
+    const hook = JSON.parse(readFileSync(join(dir, "wp/hooks.json"), "utf8")).hooks.SessionStart[0];
+    assert.equal(hook.args, undefined);
+    assert.equal(spawnSync(hook.command, { shell: true, cwd: dir, input: "{}" }).status, 0);
+    assert.match(readFileSync(join(root, "wp-hook-dir.txt"), "utf8").trim(), /\/app\/\.agents\/plugins\/wp$/);
+    assert.match(readFileSync(join(root, "wp-hook.txt"), "utf8").trim(), /\/app\/\.agents\/plugins\/wp$/);
+  } finally {
+    writeFileSync(env.CRH_FAKE_AGY_LIST, "[]");
+  }
+});
+
+test("syncCodex copies the remote's enabled Codex plugins under its own marketplace and turns them on in a profile", async () => {
+  const { root } = repo("crh-codex-plugins-");
+  const PLUGIN_ROOT = ["$", "{PLUGIN_ROOT}"].join("");
+  const cache = join(fakeHome, ".codex/plugins/cache/mk");
+  const files = (dir: string, entries: Record<string, unknown>) => {
+    for (const [name, body] of Object.entries(entries)) {
+      mkdirSync(join(dir, name, ".."), { recursive: true });
+      writeFileSync(join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+    }
+  };
+  files(join(cache, "cp/1.2.0"), {
+    ".codex-plugin/plugin.json": { name: "cp", mcpServers: "./.mcp.json", hooks: "./hooks/hooks.json" },
+    "s.js":
+      'console.log(/[\\\\/]plugins[\\\\/]data[\\\\/]cp-mk$/.test(process.env.PLUGIN_DATA) + " " + process.cwd().endsWith("cp" + require("path").sep + "1.2.0"))',
+    ".mcp.json": {
+      mcpServers: {
+        s: { command: "node", args: [`${PLUGIN_ROOT}/s.js`], cwd: "./" },
+        web: { url: "http://localhost:9955/mcp" },
+      },
+    },
+    "hooks/hooks.json": {
+      hooks: {
+        SessionStart: [
+          { hooks: [{ type: "command", command: "sh", args: ["-c", 'echo "$PLUGIN_ROOT" > cx-hook.txt'] }] },
+        ],
+      },
+    },
+  });
+  // The version Codex reports is gone; the newest folder there is used.
+  files(join(cache, "nover/0.1.0"), { ".codex-plugin/plugin.json": { name: "nover" } });
+  const list = {
+    installed: [
+      {
+        name: "cp",
+        marketplaceName: "mk",
+        version: "1.2.0",
+        installed: true,
+        enabled: true,
+        source: { source: "local" },
+      },
+      { name: "nover", marketplaceName: "mk", version: "9.9.9", installed: true, enabled: true },
+      { name: "off", marketplaceName: "mk", version: "1.0.0", installed: true, enabled: false },
+      {
+        name: "cloud",
+        marketplaceName: "mk",
+        version: "1.0.0",
+        installed: true,
+        enabled: true,
+        source: { source: "remote" },
+      },
+    ],
+  };
+  writeFileSync(env.CRH_FAKE_CODEX_LIST, JSON.stringify(list));
+  try {
+    for (const round of [1, 2]) {
+      const { plugins, profile, notices, forwards } = await syncCodex({ host: "fake", root });
+      assert.deepEqual(plugins, ["cp@remote-coding-fake-mk", "nover@remote-coding-fake-mk"], `round ${round}`);
+      assert.deepEqual(notices, []);
+      assert.deepEqual(forwards, [9955]);
+      assert.ok(profile);
+      const toml = readFileSync(join(codexHome(), `${profile}.config.toml`), "utf8");
+      assert.match(toml, /\[plugins\."cp@remote-coding-fake-mk"\]\nenabled = true/);
+      assert.match(toml, /\[plugins\."nover@remote-coding-fake-mk"\]/);
+      assert.deepEqual(codexArgs({}, "p", [], profile).slice(0, 2), ["-p", profile]);
+      assert.ok(!codexArgs({}, "p", ["-p", "mine"], profile).includes(profile));
+
+      // The copy runs on the remote host, from the remote install, every time it is synced again.
+      const copy = join(codexHome(), "plugins/cache/remote-coding-fake-mk/cp/1.2.0");
+      const servers = JSON.parse(readFileSync(join(copy, ".mcp.json"), "utf8")).mcpServers;
+      assert.equal(run(servers.s).stdout, "true true\n", `round ${round}`);
+      // "./.mcp.json" in the manifest is the same file: wrapped once.
+      assert.equal(JSON.stringify(servers.s).split("fake-ssh").length, 2);
+      assert.equal(servers.web.url, "http://localhost:9955/mcp");
+      const hook = JSON.parse(readFileSync(join(copy, "hooks/hooks.json"), "utf8")).hooks.SessionStart[0].hooks[0];
+      assert.equal(hook.args, undefined);
+      assert.equal(spawnSync("bash", ["-c", hook.command], { input: "{}" }).status, 0);
+      assert.match(
+        fwd(readFileSync(join(root, "cx-hook.txt"), "utf8").trim()),
+        /\/\.codex\/plugins\/cache\/mk\/cp\/1\.2\.0$/,
+      );
+    }
+  } finally {
+    writeFileSync(env.CRH_FAKE_CODEX_LIST, JSON.stringify({ installed: [] }));
+  }
+  const { profile } = await syncCodex({ host: "fake", root });
+  assert.equal(profile, undefined, "no plugins, no profile");
 });

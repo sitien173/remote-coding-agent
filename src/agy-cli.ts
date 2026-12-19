@@ -17,8 +17,9 @@ const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), U
 
 try {
   const root = await resolveRoot(host, dir);
-  const { mirror, settings, forwards, warnings } = await syncAgy({ host, root });
+  const { mirror, settings, forwards, warnings, notices } = await syncAgy({ host, root });
   if (warnings) console.error(`agy-remote: sync skipped some files:\n${warnings}`);
+  for (const n of notices) console.error(`agy-remote: ${n}`);
   if (syncOnly) {
     console.log(`Synced ${host}:${root} into ${mirror}`);
     process.exit(0);

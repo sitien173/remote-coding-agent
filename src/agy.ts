@@ -1,15 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
-import { localPort } from "./plugins.ts";
+import { fetchPlugin } from "./plugin-store.ts";
+import { localPort, pluginServersOnRemote, subPluginPaths } from "./plugins.ts";
 import { remotePrompt, type ToolNames } from "./prompt.ts";
 import { q, type Remote, sshStdio } from "./remote.ts";
+import type { AgyPlugin } from "./remote-server.mjs";
 import { harnessServers, type Json, paths, prepareHost, pull, readJson } from "./sync.ts";
 
 /**
  * Workspace customizations Antigravity reads from .agents/ in its working directory. Instruction files (GEMINI.md,
  * AGENTS.md) go into a snapshot instead. skills.json and plugins.json are left out: their paths point into the project,
- * which the mirror does not hold.
+ * which the mirror does not hold. Workspace plugins come along in .agents/plugins.
  */
 export const AGY_CONTEXT = [
   ".agents/skills",
@@ -17,6 +19,7 @@ export const AGY_CONTEXT = [
   ".agents/workflows",
   ".agents/hooks.json",
   ".agents/mcp_config.json",
+  ".agents/plugins",
 ];
 
 /** Antigravity registers an eager MCP tool as mcp_<server>_<tool>. */
@@ -58,28 +61,77 @@ export function hookCommand(r: Remote, cwd: string, script: string): string {
   return [arg(process.execPath), arg(HOOK_ENTRY), payload].join(" ");
 }
 
-/** Makes every command hook in a mirrored .agents/hooks.json run on the remote host, in the remote .agents/. */
-function rewriteHooks(r: Remote, file: string): void {
+/**
+ * Makes every command hook in a mirrored hooks.json run on the remote host in cwd. Both formats are handled: the native
+ * one ({ type: "command", command }, grouped under { matcher, hooks } for tool events) and the Agent Plugins one
+ * ({ command, args }). prefix goes in front of each script, and sub rewrites the script's words first.
+ */
+function rewriteHooks(r: Remote, file: string, cwd: string, prefix = "", sub = (s: string) => s): void {
   if (!existsSync(file)) return;
-  const spec = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
-  const cwd = posix.join(r.root, ".agents");
-  const fix = (h: unknown) => {
-    const hook = h as { type?: string; command?: unknown } | null;
-    if (hook && typeof hook.command === "string" && (hook.type ?? "command") === "command") {
-      hook.command = hookCommand(r, cwd, hook.command);
+  const spec = JSON.parse(readFileSync(file, "utf8")) as unknown;
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const n of node) walk(n);
+      return;
     }
+    if (!node || typeof node !== "object") return;
+    const hook = node as { type?: string; command?: unknown; args?: unknown };
+    if (typeof hook.command === "string" && (hook.type ?? "command") === "command") {
+      const args = Array.isArray(hook.args) ? hook.args.map((a) => q(sub(String(a)))) : [];
+      hook.command = hookCommand(r, cwd, prefix + [sub(hook.command), ...args].join(" "));
+      delete hook.args;
+      return;
+    }
+    for (const n of Object.values(node)) walk(n);
   };
-  // Grouped events (PreToolUse, PostToolUse) wrap handlers in { matcher, hooks }; the others list handlers directly.
-  for (const named of Object.values(spec)) {
-    for (const list of Object.values(named ?? {})) {
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        fix(item);
-        for (const h of (item as { hooks?: unknown[] })?.hooks ?? []) fix(h);
-      }
-    }
-  }
+  walk(spec);
   writeFileSync(file, JSON.stringify(spec, null, 2));
+}
+
+/** A plugin folder name the harness writes into the mirror: no separators, no dot names. */
+const SAFE_NAME = /^(?!\.\.?$)[\w.-]+$/;
+
+/**
+ * Copies the remote host's enabled global Antigravity plugins into the mirror's .agents/plugins/, where Antigravity
+ * loads them for this session only. A workspace plugin of the same folder name wins and stays. Returns the remote
+ * plugin behind each folder copied or mirrored, keyed by folder name, and the plugins that could not be copied.
+ */
+async function copyPlugins(r: Remote, plugins: AgyPlugin[], dir: string) {
+  const remote = new Map<string, AgyPlugin>();
+  const failed: string[] = [];
+  for (const p of plugins) {
+    if (p.scope === "workspace") remote.set(posix.basename(p.path), p);
+  }
+  const present = new Set(existsSync(dir) ? readdirSync(dir) : []);
+  await Promise.all(
+    plugins
+      .filter((p) => p.scope === "global" && p.enabled)
+      .map(async (p) => {
+        if (!SAFE_NAME.test(p.name)) return failed.push(`${p.name}: unusable plugin name`);
+        if (present.has(p.name)) return;
+        try {
+          await fetchPlugin(r.host, { scope: "user", installPath: p.path } as never, join(dir, p.name));
+          remote.set(p.name, p);
+        } catch (e) {
+          failed.push(`${p.name}: ${(e as Error).message}`);
+        }
+      }),
+  );
+  return { remote, failed };
+}
+
+/**
+ * Points one mirrored plugin at its remote install: stdio MCP servers in mcp_config.json (native) and mcp.json (Agent
+ * Plugins) run over SSH with PLUGIN_ROOT and PLUGIN_DATA set to the remote folders, URL servers on localhost get their
+ * port forwarded, and hooks run on the remote host in the plugin folder, as Antigravity runs them.
+ */
+function pointAtRemote(r: Remote, local: string, root: string, data: string, forward: (url: string) => void): void {
+  const sub = (s: string) => subPluginPaths(s, root, data);
+  for (const name of ["mcp_config.json", "mcp.json"]) pluginServersOnRemote(r, join(local, name), root, data, forward);
+  const vars = { PLUGIN_ROOT: root, PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data };
+  const exports = Object.entries(vars).map(([k, v]) => `${k}=${q(v)}`);
+  // Antigravity runs a plugin's hook commands in the plugin folder.
+  rewriteHooks(r, join(local, "hooks.json"), root, `export ${exports.join(" ")}; `, sub);
 }
 
 /** The session prompt for Antigravity; agy-remote writes it to GEMINI.md in the mirror. */
@@ -108,17 +160,33 @@ export async function syncAgy(r: Remote) {
   const { mirror, settings } = paths(r, "agy");
   const warnings = [await pull(r, AGY_CONTEXT, mirror)];
   const dot = join(mirror, ".agents");
-  rewriteHooks(r, join(dot, "hooks.json"));
+  rewriteHooks(r, join(dot, "hooks.json"), posix.join(r.root, ".agents"));
   const { home, server, claudeJson } = await prepareHost(r, "agy");
 
   const forwards: number[] = [];
+  const forward = (url: string) => {
+    const port = localPort(url);
+    if (port) forwards.push(port);
+  };
   const viaUrl = (s: Json) => {
     const url = s.url ?? s.serverUrl;
     if (typeof url !== "string") return false;
-    const port = localPort(url);
-    if (port) forwards.push(port);
+    forward(url);
     return true;
   };
+
+  // Plugins: the workspace ones came with the mirror, the enabled global ones are copied in next to them. All of their
+  // servers and hooks run on the remote host, so nothing from them runs here.
+  const pluginDir = join(dot, "plugins");
+  const { remote, failed } = await copyPlugins(r, claudeJson.agyPlugins ?? [], pluginDir);
+  const notices = failed.length ? [`Antigravity plugins not copied from ${r.host}:\n  ${failed.join("\n  ")}`] : [];
+  const plugins = existsSync(pluginDir) ? readdirSync(pluginDir) : [];
+  for (const name of plugins) {
+    const p = remote.get(name);
+    const root = p?.path ?? posix.join(r.root, ".agents", "plugins", name);
+    const data = p?.dataDir ?? posix.join(home, ".gemini", "config", "plugin_data", name);
+    pointAtRemote(r, join(pluginDir, name), root, data, forward);
+  }
   // Global servers from the remote ~/.gemini/config/mcp_config.json start by name, so their command and env stay there.
   const global = Object.fromEntries(
     Object.entries(claudeJson.user ?? {}).map(([name, s]) => [
@@ -173,6 +241,8 @@ export async function syncAgy(r: Remote) {
     settings,
     home,
     instructions,
+    plugins,
+    notices,
     forwards: [...new Set(forwards)],
     warnings: warnings.filter(Boolean).join("\n"),
   };

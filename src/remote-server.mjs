@@ -5,8 +5,8 @@
  * on the remote host directly instead of opening a new SSH connection. The local mcp.ts reuses serve().
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
  */
-import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { constants, homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -358,6 +358,77 @@ function pluginState(root) {
   return state;
 }
 
+/**
+ * @typedef {{ name: string, enabled: boolean, version?: string, path: string, dataDir: string, scope: "global" | "workspace" }} AgyPlugin
+ */
+
+/** A plugin folder's manifest: plugin.json, or .antigravity-plugin/plugin.json, which wins. @param {string} dir */
+function agyManifest(dir) {
+  for (const f of [join(dir, ".antigravity-plugin", "plugin.json"), join(dir, "plugin.json")]) {
+    try {
+      return JSON.parse(readFileSync(f, "utf8"));
+    } catch {}
+  }
+  return undefined;
+}
+
+/** The plugin folders directly under dir, with their manifests. @param {string} dir */
+function agyFolders(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => ({ path: join(dir, d.name), manifest: agyManifest(join(dir, d.name)) }))
+      .filter((p) => p.manifest);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Antigravity's plugins on this host for a session in root: the global ones, as `agy plugin list --json` reports them
+ * with their on or off state (or, without the CLI, the folders in ~/.gemini/config/plugins), and the workspace ones in
+ * root/.agents/plugins, which are on. AGY_REMOTE_AGY names the agy command.
+ * @param {string} root @returns {AgyPlugin[]}
+ */
+function agyPlugins(root) {
+  const config = join(process.env.HOME || homedir(), ".gemini", "config");
+  const dataDir = (/** @type {string} */ name) => join(config, "plugin_data", name);
+  const [cmd, ...args] = (process.env.AGY_REMOTE_AGY || "agy").split(/\s+/).filter(Boolean);
+  /** @type {any[] | undefined} */
+  let listed;
+  try {
+    const res = spawnSync(cmd, [...args, "plugin", "list", "--json"], { encoding: "utf8", timeout: 30_000 });
+    const parsed = res.status === 0 ? JSON.parse(res.stdout) : undefined;
+    if (Array.isArray(parsed)) listed = parsed;
+  } catch {}
+  const global = (
+    listed ??
+    agyFolders(join(config, "plugins")).map((p) => ({
+      ...p.manifest,
+      path: p.path,
+      enabled: p.manifest.disabled !== true,
+    }))
+  )
+    .filter((p) => p && typeof p.name === "string" && typeof p.path === "string")
+    .map((p) => ({
+      name: p.name,
+      enabled: p.enabled !== false,
+      ...(p.version ? { version: String(p.version) } : {}),
+      path: p.path,
+      dataDir: dataDir(p.name),
+      scope: /** @type {const} */ ("global"),
+    }));
+  const workspace = agyFolders(join(root, ".agents", "plugins")).map((p) => ({
+    name: typeof p.manifest.name === "string" ? p.manifest.name : (p.path.split(/[\\/]/).pop() ?? ""),
+    enabled: true,
+    ...(p.manifest.version ? { version: String(p.manifest.version) } : {}),
+    path: p.path,
+    dataDir: dataDir(typeof p.manifest.name === "string" ? p.manifest.name : ""),
+    scope: /** @type {const} */ ("workspace"),
+  }));
+  return [...global, ...workspace];
+}
+
 /** Expands ${VAR} and ${VAR:-default} like Claude Code does in MCP configs. @param {string} s */
 const expand = (s) => String(s).replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k, d) => process.env[k] ?? d ?? "");
 
@@ -542,6 +613,54 @@ function renderInstructions(found, agent = "claude") {
   return `${[head, ...found.map((f) => `## ${f.label} (${f.path})\n\n${f.content}`)].join("\n\n")}\n`;
 }
 
+/**
+ * @typedef {{ name: string, marketplace: string, version: string, path: string, dataDir: string }} CodexPlugin
+ */
+
+/**
+ * Codex's installed and enabled plugins for a session in root, as `codex plugin list --json` reports them there, with
+ * the cache folder that holds each one's files. Plugins hosted by OpenAI (source "remote") are left out: Codex installs
+ * those per account, on the client too. CODEX_REMOTE_CODEX names the codex command.
+ * @param {string} root @returns {CodexPlugin[]}
+ */
+function codexPlugins(root) {
+  const home = process.env.CODEX_HOME || join(process.env.HOME || homedir(), ".codex");
+  const [cmd, ...args] = (process.env.CODEX_REMOTE_CODEX || "codex").split(/\s+/).filter(Boolean);
+  /** @type {any[]} */
+  let listed = [];
+  try {
+    const res = spawnSync(cmd, [...args, "plugin", "list", "--json"], { cwd: root, encoding: "utf8", timeout: 30_000 });
+    const parsed = res.status === 0 ? JSON.parse(res.stdout) : undefined;
+    listed = Array.isArray(parsed?.installed) ? parsed.installed : Array.isArray(parsed) ? parsed : [];
+  } catch {}
+  /** @type {CodexPlugin[]} */
+  const out = [];
+  for (const p of listed) {
+    if (!p || p.installed === false || p.enabled === false || p.source?.source === "remote") continue;
+    if (typeof p.name !== "string" || typeof p.marketplaceName !== "string") continue;
+    const dir = join(home, "plugins", "cache", p.marketplaceName, p.name);
+    // The version folder, or else the newest one there.
+    let version = typeof p.version === "string" && existsSync(join(dir, p.version)) ? p.version : undefined;
+    if (!version) {
+      try {
+        version = readdirSync(dir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => ({ name: d.name, at: statSync(join(dir, d.name)).mtimeMs }))
+          .sort((a, b) => b.at - a.at)[0]?.name;
+      } catch {}
+    }
+    if (!version) continue;
+    out.push({
+      name: p.name,
+      marketplace: p.marketplaceName,
+      version,
+      path: join(dir, version),
+      dataDir: join(home, "plugins", "data", `${p.name}@${p.marketplaceName}`.replace(/\W/g, "-")),
+    });
+  }
+  return out;
+}
+
 if (process.argv[2] === "list-mcp") {
   const agent = agentOf(process.argv[4]);
   const servers = configServers(process.argv[3], agent);
@@ -552,7 +671,14 @@ if (process.argv[2] === "list-mcp") {
     );
   const root = process.argv[3];
   const files = root ? renderInstructions(instructions(root, [], agent), agent) : "";
-  const plugins = agent === "claude" && root ? { plugins: pluginState(root) } : {};
+  const plugins =
+    agent === "claude" && root
+      ? { plugins: pluginState(root) }
+      : agent === "agy" && root
+        ? { agyPlugins: agyPlugins(root) }
+        : agent === "codex" && root
+          ? { codexPlugins: codexPlugins(root) }
+          : {};
   process.stdout.write(
     JSON.stringify({ user: list(servers.user), local: list(servers.local), instructions: files, ...plugins }),
   );

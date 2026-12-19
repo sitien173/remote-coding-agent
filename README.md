@@ -207,9 +207,10 @@ codex-remote sync devbox ~/projects/api                # refresh the mirror only
 | | `codex-remote` | `agy-remote` |
 | --- | --- | --- |
 | Mirror | `~/.remote-coding-tool-cli/codex/<host+path>` | `~/.remote-coding-tool-cli/agy/<host+path>` |
-| Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json` | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json` |
+| Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json` | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json`, `plugins` |
 | Remote MCP servers | The harness's only. Codex keeps its servers in TOML, which the remote helper does not read. | The project's `.agents/mcp_config.json` and the remote `~/.gemini/config/mcp_config.json`; stdio servers start over SSH, `localhost` URLs get a tunnel. |
 | Hooks | Run on the remote host in the project. | Run on the remote host in `.agents/`, through `src/hook.ts`. |
+| Plugins | The remote host's enabled Codex plugins (`codex plugin list --json` in the project there), except the ones OpenAI hosts, copied into `~/.codex/plugins/cache/remote-coding-<host>-<marketplace>/` and turned on by a profile file, `~/.codex/remote-coding-<host>-<hash>.config.toml`, passed with `-p`. Their stdio MCP servers and hooks run on the remote host with `PLUGIN_ROOT` and `PLUGIN_DATA` set to the remote folders. `config.toml` is not changed. A `-p` of your own wins, and then the remote's plugins stay off. | The project's `.agents/plugins/` and the remote host's enabled global plugins (`agy plugin list --json` there), copied into the mirror's `.agents/plugins/` for this session. Their stdio MCP servers and hooks run on the remote host with `PLUGIN_ROOT` and `PLUGIN_DATA` set to the remote folders; `localhost` URLs get a tunnel. Nothing is installed in `~/.gemini`. |
 | Local tools | `--disable shell_tool` and `view_image`. Codex 0.147 has no switch for `apply_patch`, so it stays; the session guidance tells Codex not to use it, because it would only edit the mirror. | Session permission rules deny `command(*)` and `write_file(*)`; the harness's MCP tools are allowed. |
 | Session guidance | `-c developer_instructions=...` | `GEMINI.md` in the mirror |
 | Instruction snapshot (`AGENTS.md` in the mirror) | `~/.codex/AGENTS.override.md` or `AGENTS.md`, then `AGENTS.override.md` or `AGENTS.md` in each directory from the repository root down | `~/.gemini/GEMINI.md`, then `GEMINI.md` and `AGENTS.md` in each directory from the repository root down |
@@ -222,7 +223,7 @@ Not carried over from `claude-remote`: the status row, the Remote files pane and
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CODEX_REMOTE_HOST`, `AGY_REMOTE_HOST` | `REMOTE_CODING_HOST` | Default SSH host. |
-| `CODEX_REMOTE_CODEX`, `AGY_REMOTE_AGY` | `codex`, `agy` | The agent executable. |
+| `CODEX_REMOTE_CODEX`, `AGY_REMOTE_AGY` | `codex`, `agy` | The agent executable. On the remote host, `CODEX_REMOTE_CODEX` and `AGY_REMOTE_AGY` name the `codex` and `agy` that list its plugins. |
 | `AGY_REMOTE_CONFIG_DIR` | `~/.gemini/antigravity-cli` | Where `agy` keeps the `settings.json` whose permissions and trusted workspaces the session keeps. |
 
 `REMOTE_CODING_SSH`, `REMOTE_CODING_HOME` and `REMOTE_CODING_ENV` apply to all three commands.

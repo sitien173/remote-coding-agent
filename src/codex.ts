@@ -1,8 +1,13 @@
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import { fetchPlugin } from "./plugin-store.ts";
+import { localPort, pluginServersOnRemote, subPluginPaths } from "./plugins.ts";
 import { remotePrompt, type ToolNames } from "./prompt.ts";
-import type { Remote } from "./remote.ts";
-import { harnessServers, paths, prepareHost, pull, rewriteHooks } from "./sync.ts";
+import { q, type Remote } from "./remote.ts";
+import type { CodexPlugin } from "./remote-server.mjs";
+import { harnessServers, paths, prepareHost, pull, readJson, rewriteHooks } from "./sync.ts";
 
 /** Project files Codex reads from its working directory. Instruction files go into the AGENTS.md snapshot instead. */
 export const CODEX_CONTEXT = [".agents/skills", ".codex/skills", ".codex/hooks.json"];
@@ -28,6 +33,105 @@ export function toml(v: unknown): string {
   throw new Error(`cannot write ${typeof v} as TOML`);
 }
 
+/** Where Codex keeps its configuration and plugin cache on this machine. */
+export const codexHome = () => process.env.CODEX_HOME ?? join(homedir(), ".codex");
+
+/** A name part the harness writes into Codex's plugin cache and plugin ids. */
+const SAFE_PART = /^(?!\.\.?$)[\w.-]+$/;
+const MANIFESTS = [".codex-plugin/plugin.json", "plugin.json", ".claude-plugin/plugin.json"];
+
+/** The files of a plugin that name its MCP servers and hooks: the usual ones, and the ones its manifest points to. */
+function pluginFiles(dir: string) {
+  const mcp = [".mcp.json", "mcp.json"];
+  const hooks = ["hooks/hooks.json"];
+  for (const m of MANIFESTS) {
+    const spec = readJson(join(dir, m));
+    if (typeof spec.mcpServers === "string") mcp.push(spec.mcpServers);
+    if (typeof spec.hooks === "string") hooks.push(spec.hooks);
+  }
+  // Each file once, however it is written ("./.mcp.json" is ".mcp.json"): a second rewrite would wrap it again.
+  const files = (names: string[]) =>
+    [...new Set(names.map((f) => relative(dir, join(dir, f))))].filter(
+      (rel) => rel && !rel.startsWith("..") && !isAbsolute(rel) && existsSync(join(dir, rel)),
+    );
+  return { mcp: files(mcp), hooks: files(hooks) };
+}
+
+/**
+ * Copies the remote host's enabled Codex plugins into Codex's plugin cache on this machine, under a marketplace name of
+ * the harness's own (remote-coding-<host>-<marketplace>), so the user's own installs are never touched. Their stdio MCP
+ * servers and hooks are rewritten to run on the remote host, with PLUGIN_ROOT and PLUGIN_DATA set to the remote
+ * folders. Each copy is fetched fresh, as the remote has it now, and swapped in at the end.
+ */
+async function copyCodexPlugins(r: Remote, plugins: CodexPlugin[]) {
+  const ids: string[] = [];
+  const failed: string[] = [];
+  const forwards: number[] = [];
+  const forward = (url: string) => {
+    const port = localPort(url);
+    if (port) forwards.push(port);
+  };
+  const host = r.host.replace(/[^\w-]/g, "-");
+  await Promise.all(
+    plugins.map(async (p) => {
+      const id = `${p.name}@${p.marketplace}`;
+      if (![p.name, p.marketplace, p.version].every((s) => SAFE_PART.test(s))) {
+        failed.push(`${id}: unusable plugin name or version`);
+        return;
+      }
+      const marketplace = `remote-coding-${host}-${p.marketplace}`.replace(/[^\w-]/g, "-");
+      const dest = join(codexHome(), "plugins", "cache", marketplace, p.name, p.version);
+      const incoming = `${dest}.incoming-${process.pid}`;
+      try {
+        rmSync(incoming, { recursive: true, force: true });
+        await fetchPlugin(r.host, { scope: "user", installPath: p.path } as never, incoming);
+        const files = pluginFiles(incoming);
+        for (const f of files.mcp) pluginServersOnRemote(r, join(incoming, f), p.path, p.dataDir, forward);
+        const vars = {
+          PLUGIN_ROOT: p.path,
+          PLUGIN_DATA: p.dataDir,
+          CLAUDE_PLUGIN_ROOT: p.path,
+          CLAUDE_PLUGIN_DATA: p.dataDir,
+        };
+        const prefix = `export ${Object.entries(vars)
+          .map(([k, v]) => `${k}=${q(v)}`)
+          .join(" ")}; `;
+        const sub = (s: string) => subPluginPaths(s, p.path, p.dataDir);
+        for (const f of files.hooks) rewriteHooks(r, join(incoming, f), prefix, sub);
+        rmSync(dest, { recursive: true, force: true });
+        mkdirSync(dirname(dest), { recursive: true });
+        renameSync(incoming, dest);
+        ids.push(`${p.name}@${marketplace}`);
+      } catch (e) {
+        rmSync(incoming, { recursive: true, force: true });
+        failed.push(`${id}: ${(e as Error).message}`);
+      }
+    }),
+  );
+  return { ids: ids.sort(), failed, forwards: [...new Set(forwards)] };
+}
+
+/**
+ * Writes the Codex profile that turns the copied plugins on for sessions on this mirror,
+ * <CODEX_HOME>/remote-coding-<host>-<hash>.config.toml, and returns its name for `codex -p`. With no plugins, the file is
+ * removed and there is no profile. config.toml is never written.
+ */
+function writeProfile(r: Remote, mirror: string, ids: string[]): string | undefined {
+  const name = `remote-coding-${r.host.replace(/[^\w-]/g, "-")}-${createHash("sha256").update(mirror).digest("hex").slice(0, 8)}`;
+  const file = join(codexHome(), `${name}.config.toml`);
+  if (!ids.length) {
+    rmSync(file, { force: true });
+    return undefined;
+  }
+  const body = [
+    `# Written by codex-remote for ${r.host}:${r.root} on each start. Turns on the plugins copied from that host.`,
+    ...ids.flatMap((id) => ["", `[plugins.${toml(id)}]`, "enabled = true"]),
+  ];
+  mkdirSync(codexHome(), { recursive: true });
+  writeFileSync(file, `${body.join("\n")}\n`);
+  return name;
+}
+
 /**
  * Copies the remote project's Codex skills and hooks into a local mirror, writes the remote instruction files there as
  * one AGENTS.md, and returns the MCP servers for the session. Hooks run on the remote host.
@@ -40,6 +144,11 @@ export async function syncCodex(r: Remote) {
   const instructions = claudeJson.instructions ?? "";
   // Codex loads AGENTS.md from its working directory; pull has emptied the mirror, so an old snapshot is gone.
   if (instructions) writeFileSync(join(mirror, "AGENTS.md"), instructions);
+  const copied = await copyCodexPlugins(r, claudeJson.codexPlugins ?? []);
+  const profile = writeProfile(r, mirror, copied.ids);
+  const notices = copied.failed.length
+    ? [`Codex plugins not copied from ${r.host}:\n  ${copied.failed.join("\n  ")}`]
+    : [];
   const h = harnessServers(r, home, server, "codex");
   // The harness's own tools need no approval prompt, as claude-remote does for mcp__remote and mcp__fs.
   const approve = { default_tools_approval_mode: "approve" };
@@ -50,7 +159,17 @@ export async function syncCodex(r: Remote) {
     fs: { ...h.fs, startup_timeout_sec: 180, tool_timeout_sec: 600, ...approve },
     harness: { ...h.local, startup_timeout_sec: 60, tool_timeout_sec: 600, ...approve },
   };
-  return { mirror, home, servers, instructions, warnings: warnings.filter(Boolean).join("\n") };
+  return {
+    mirror,
+    home,
+    servers,
+    instructions,
+    plugins: copied.ids,
+    profile,
+    notices,
+    forwards: copied.forwards,
+    warnings: warnings.filter(Boolean).join("\n"),
+  };
 }
 
 /** The session prompt for Codex. */
@@ -71,14 +190,26 @@ export function codexPrompt(host: string, root: string, mirror: string, home: st
 
 /**
  * codex arguments that make the session work on the remote project: the local shell off, the harness prompt as
- * developer instructions, and the MCP servers, all as -c overrides that last for this session only.
+ * developer instructions, and the MCP servers, all as -c overrides that last for this session only, and the profile
+ * that turns on the remote's plugins.
  */
-export function codexArgs(servers: Record<string, unknown>, prompt: string, extra: string[] = []): string[] {
+/** Whether codex arguments choose a profile of their own; Codex takes one. */
+export const hasProfile = (extra: string[]) =>
+  extra.some((a) => a === "-p" || a === "--profile" || a.startsWith("--profile="));
+
+export function codexArgs(
+  servers: Record<string, unknown>,
+  prompt: string,
+  extra: string[] = [],
+  profile?: string,
+): string[] {
   // codex exec refuses a directory outside a git repository unless told otherwise; the mirror is one.
   const sub = extra[0] === "exec" || extra[0] === "e";
   const rest =
     sub && !extra.includes("--skip-git-repo-check") ? [extra[0], "--skip-git-repo-check", ...extra.slice(1)] : extra;
   return [
+    // The profile turns on the plugins copied from the remote host, unless the user chose a profile of their own.
+    ...(profile && !hasProfile(extra) ? ["-p", profile] : []),
     // view_image would show local files, and the mirror holds none; remote images come through mcp__fs__read_media_file.
     ...["--disable", "shell_tool", "--disable", "view_image"],
     ...["-c", `developer_instructions=${toml(prompt)}`],

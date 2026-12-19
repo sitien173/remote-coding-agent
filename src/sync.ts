@@ -15,7 +15,7 @@ import {
   remotePlugins,
 } from "./plugins.ts";
 import { login, q, type Remote, run, setting, sshArgv, sshStdio } from "./remote.ts";
-import type { Agent, PluginState } from "./remote-server.mjs";
+import type { Agent, AgyPlugin, CodexPlugin, PluginState } from "./remote-server.mjs";
 
 export type { Agent };
 
@@ -111,15 +111,18 @@ export async function pull(r: Remote, files: string[], dest: string): Promise<st
   return res.code ? res.stderr.toString("utf8").trim() : "";
 }
 
-/** Makes every command hook in a synced settings file run on the remote host. Codex's hooks.json has the same shape. */
-export function rewriteHooks(r: Remote, file: string): void {
+/**
+ * Makes every command hook in a synced settings file run on the remote host. Codex's hooks.json has the same shape.
+ * prefix goes in front of each script, and sub rewrites the command and its arguments first.
+ */
+export function rewriteHooks(r: Remote, file: string, prefix = "", sub = (s: string) => s): void {
   if (!existsSync(file)) return;
   const settings = JSON.parse(readFileSync(file, "utf8")) as { hooks?: Record<string, { hooks?: Hook[] }[]> };
   for (const groups of Object.values(settings.hooks ?? {})) {
     for (const hook of groups.flatMap((g) => g.hooks ?? [])) {
       if (hook.type !== "command" || typeof hook.command !== "string") continue;
-      const script = hook.args ? [hook.command, ...hook.args].map(q).join(" ") : hook.command;
-      hook.command = remoteCommand(r, script);
+      const script = hook.args ? [hook.command, ...hook.args].map((s) => q(sub(s))).join(" ") : sub(hook.command);
+      hook.command = remoteCommand(r, prefix + script);
       delete hook.args;
     }
   }
@@ -151,6 +154,10 @@ export type ClaudeJsonServers = {
   instructions?: string;
   /** Claude Code's marketplaces and installs on the remote host; absent for other agents. */
   plugins?: PluginState;
+  /** Antigravity's global and workspace plugins on the remote host, for agy-remote. */
+  agyPlugins?: AgyPlugin[];
+  /** Codex's enabled plugins on the remote host, with their cache folders, for codex-remote. */
+  codexPlugins?: CodexPlugin[];
 };
 
 /**
