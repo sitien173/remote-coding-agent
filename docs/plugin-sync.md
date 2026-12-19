@@ -64,7 +64,7 @@ Each enabled plugin's files are found in this order:
 
 1. The client's own install at any scope, when its version or commit matches the remote's.
 2. The remote's `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>`, copied with tar over SSH into a shared
-   store, `~/.remote-coding-tool-cli/plugins/<marketplace>/<plugin>/<commit or version>`, once.
+   store, `~/.remote-coding-agent-cli/plugins/<marketplace>/<plugin>/<commit or version>`, once.
 3. Otherwise not loaded, and named in the launch notice.
 
 Plugins from steps 1 and 2 go through `remotePlugins()` as today (stdio MCP servers over SSH, LSP and conflicting
@@ -75,7 +75,7 @@ installed to `false`, so Claude Code never installs one itself (finding 1).
 
 Plugins run code on the client: hooks, MCP servers and mods. A plugin from a marketplace source or at a commit not
 approved before does not load; the launch notice names it and the command that approves it. Approvals live in
-`~/.remote-coding-tool-cli/plugin-trust.json`, keyed by marketplace source and plugin commit. Without this, anyone
+`~/.remote-coding-agent-cli/plugin-trust.json`, keyed by marketplace source and plugin commit. Without this, anyone
 who can edit a remote repository's `.claude/settings.json` could choose code that runs on the client.
 
 ## Phases

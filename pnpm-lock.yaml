@@ -5,13 +5,13 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  remote-coding-tool-cli: 'link:'
+  remote-coding-agent-cli: 'link:'
 
 importers:
 
   .:
     dependencies:
-      remote-coding-tool-cli:
+      remote-coding-agent-cli:
         specifier: 'link:'
         version: 'link:'
     devDependencies:

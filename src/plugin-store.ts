@@ -3,9 +3,9 @@
  * shared by all mirrors and keyed by plugin and revision, and the approvals a person gave before any of them loads.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { configDir, pathKey } from "./plugins.ts";
 import { q, run, setting } from "./remote.ts";
 import type { PluginInstall } from "./remote-server.mjs";
@@ -29,8 +29,24 @@ interface Approval {
   approvedAt: string;
 }
 
-const toolHome = () => setting("HOME") ?? join(homedir(), ".remote-coding-tool-cli");
-const trustFile = () => join(toolHome(), "plugin-trust.json");
+/** Where mirrors, the plugin store and plugin approvals live: REMOTE_CODING_HOME, or ~/.remote-coding-agent-cli. */
+export const toolHome = () => setting("HOME") ?? join(homedir(), ".remote-coding-agent-cli");
+/** Homes of earlier names: nothing reads their mirrors any more. */
+const LEGACY_HOMES = [".claude-remote", ".remote-coding-tool-cli"];
+
+/**
+ * The approvals file. Approvals given under the earlier name, in ~/.remote-coding-tool-cli, are copied over once, so a
+ * plugin approved there need not be approved again.
+ */
+function trustFile(): string {
+  const file = join(toolHome(), "plugin-trust.json");
+  const old = join(homedir(), ".remote-coding-tool-cli", "plugin-trust.json");
+  if (!setting("HOME") && !existsSync(file) && existsSync(old)) {
+    mkdirSync(toolHome(), { recursive: true });
+    copyFileSync(old, file);
+  }
+  return file;
+}
 const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
 
 /** The commit when the remote knows it, else the version. */
@@ -119,8 +135,8 @@ const installsFile = () => join(configDir(), "plugins", "installed_plugins.json"
 type InstallsJson = { plugins?: Record<string, { scope?: string; projectPath?: string }[]> };
 
 /**
- * Install records for mirrors that no longer exist: those under the old ~/.claude-remote, which no version uses, and
- * those under the current mirror directory whose mirror is gone. Records for any other directory are not touched.
+ * Install records for mirrors that no longer exist: those under the homes of earlier names (~/.claude-remote,
+ * ~/.remote-coding-tool-cli), which no version uses, and those under the current mirror directory whose mirror is gone. Records for any other directory are not touched.
  */
 export function staleMirrorInstalls(): StaleInstall[] {
   let json: InstallsJson;
@@ -130,13 +146,14 @@ export function staleMirrorInstalls(): StaleInstall[] {
     return [];
   }
   const under = (p: string, root: string) => p.startsWith(pathKey(root) + sep);
-  const legacy = join(homedir(), ".claude-remote");
+  const legacy = LEGACY_HOMES.map((d) => join(homedir(), d));
   const stale: StaleInstall[] = [];
   for (const [key, installs] of Object.entries(json.plugins ?? {}))
     for (const { scope, projectPath } of installs) {
       if ((scope !== "project" && scope !== "local") || !projectPath) continue;
       const p = pathKey(projectPath);
-      if (under(p, legacy)) stale.push({ key, scope, projectPath, reason: "old ~/.claude-remote mirror" });
+      const old = legacy.find((d) => under(p, d));
+      if (old) stale.push({ key, scope, projectPath, reason: `old ~/${basename(old)} mirror` });
       else if (under(p, toolHome()) && !existsSync(projectPath))
         stale.push({ key, scope, projectPath, reason: "mirror no longer exists" });
     }

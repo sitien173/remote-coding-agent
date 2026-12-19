@@ -110,7 +110,7 @@ test("a failing CLAUDE_REMOTE_ENV falls back to the login environment and says s
     const first = await call(client, "bash", { command: "echo ran" });
     assert.match(
       first.text,
-      /^\[remote-coding-tool-cli: REMOTE_CODING_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/,
+      /^\[remote-coding-agent-cli: REMOTE_CODING_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/,
     );
     assert.equal((await call(client, "bash", { command: "echo ran" })).text, "ran\n");
   } finally {
@@ -153,7 +153,7 @@ test("syncContext mirrors context and points hooks and MCP servers at the remote
   assert.equal(servers.harness.command, process.execPath);
   assert.equal(servers.harness.env.REMOTE_CODING_ROOT, root);
   assert.equal(servers.remote.timeout, 3_660_000);
-  assert.match(servers.remote.args.at(-1), /\.cache\/remote-coding-tool-cli\/server-\w{12}\.mjs\W+bash\W+fake/);
+  assert.match(servers.remote.args.at(-1), /\.cache\/remote-coding-agent-cli\/server-\w{12}\.mjs\W+bash\W+fake/);
   const fsStart = servers.fs.args.at(-1);
   assert.match(fsStart, /mcp-server-filesystem/);
   assert.match(fsStart, /@modelcontextprotocol\/server-filesystem@2\.4\.3/);
@@ -592,6 +592,7 @@ test("prune finds install records of mirrors that are gone, and removes only tho
     ...(projectPath ? { projectPath } : {}),
   });
   const legacy = join(homedir(), ".claude-remote", "old_mirror");
+  const renamed = join(homedir(), ".remote-coding-tool-cli", "old_mirror");
   const gone = join(env.CLAUDE_REMOTE_HOME, "fake_gone");
   writeFileSync(
     file,
@@ -599,7 +600,7 @@ test("prune finds install records of mirrors that are gone, and removes only tho
       version: 2,
       plugins: {
         "a@m": [rec("user"), rec("project", legacy), rec("local", gone), rec("project", here)],
-        "b@m": [rec("project", legacy)],
+        "b@m": [rec("project", legacy), rec("local", renamed)],
         // Another project's install, even one that is gone, is not this tool's business.
         "c@m": [rec("project", join(tmpdir(), "someone-elses-project-that-is-gone"))],
       },
@@ -612,6 +613,7 @@ test("prune finds install records of mirrors that are gone, and removes only tho
       ["a@m", "project", "old ~/.claude-remote mirror"],
       ["a@m", "local", "mirror no longer exists"],
       ["b@m", "project", "old ~/.claude-remote mirror"],
+      ["b@m", "local", "old ~/.remote-coding-tool-cli mirror"],
     ],
   );
   const before = readFileSync(file, "utf8");

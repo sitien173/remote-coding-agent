@@ -8,7 +8,7 @@ wt=$HOME/$2-wt
 marketplace=remote-coding-demo
 codex_plugin=demo-codex-plugin@$marketplace
 agy_plugin=demo-agy-global
-plugin_log=$HOME/.cache/remote-coding-tool-cli-demo
+plugin_log=$HOME/.cache/remote-coding-agent-cli-demo
 # codex and agy are often on the PATH of a login shell only.
 login() { bash -lc "$1" _ "${@:2}"; }
 has() { login 'command -v "$1"' "$1" > /dev/null 2>&1; }
@@ -29,7 +29,7 @@ init)
   git add -A
   # Global gitignores often exclude .claude/, .mcp.json, .agents/ and .codex/; the worktree needs them.
   git add -f .claude .mcp.json .agents .codex
-  git -c user.name=demo -c user.email=demo@example.invalid commit -q -m "remote-coding-tool-cli demo project"
+  git -c user.name=demo -c user.email=demo@example.invalid commit -q -m "remote-coding-agent-cli demo project"
   git worktree add -q -b demo-wt "$wt"
   # For the status row and the files pane: one modified file and one untracked file.
   sed -i 's/hello, /hi, /' src/app.js

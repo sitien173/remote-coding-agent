@@ -1,9 +1,9 @@
 # Live test checklists: claude-remote, codex-remote, agy-remote
 
-Put it on a host from the remote-coding-tool-cli repo, then start a session on it:
+Put it on a host from the remote-coding-agent-cli repo, then start a session on it:
 
     demo/setup.sh ngosi
-    claude-remote ngosi ~/projects/remote-coding-tool-cli-demo
+    claude-remote ngosi ~/projects/remote-coding-agent-cli-demo
 
 Each part has a codeword, so an answer shows whether Claude really got it.
 
@@ -24,8 +24,8 @@ Each part has a codeword, so an answer shows whether Claude really got it.
 | 13 | Hooks (settings.json) | any prompt, then "cat .demo/hooks.log" | session-start, prompt, pre-tool lines from ngosi; HAZEL in context |
 | 14 | Hooks (settings.local.json) | after a reply, check .demo/hooks.log | stop-local line |
 | 15 | Project .mcp.json stdio server | "Call demo_echo with hi" | SAGE, hostname ngosi |
-| 16 | Status row | look above the prompt | ngosi:~/projects/remote-coding-tool-cli-demo, branch main, changes, tmux windows |
-| 17 | Worktree | claude-remote ngosi ~/projects/remote-coding-tool-cli-demo-wt | row shows worktree remote-coding-tool-cli-demo-wt, branch demo-wt |
+| 16 | Status row | look above the prompt | ngosi:~/projects/remote-coding-agent-cli-demo, branch main, changes, tmux windows |
+| 17 | Worktree | claude-remote ngosi ~/projects/remote-coding-agent-cli-demo-wt | row shows worktree remote-coding-agent-cli-demo-wt, branch demo-wt |
 | 18 | Remote files pane | /files | build/ dimmed, src/app.js marked M, notes/todo.md marked U |
 | 19 | Remote bash | "Run scripts/check.sh" | check ok on ngosi |
 | 20 | Localhost tunnel (optional) | node services/api/server.mjs on ngosi | only for plugin or ~/.claude.json localhost HTTP servers |
@@ -34,7 +34,7 @@ Remove it again: demo/setup.sh --reset ngosi. The worktree has no CLAUDE.local.m
 
 ## codex-remote
 
-    codex-remote ngosi ~/projects/remote-coding-tool-cli-demo
+    codex-remote ngosi ~/projects/remote-coding-agent-cli-demo
 
 demo/setup.sh installs `demo-codex-plugin` on ngosi when `codex` is there (marketplace `remote-coding-demo`, the
 project itself). codex-remote copies it to `~/.codex/plugins/cache/remote-coding-ngosi-remote-coding-demo/` on this
@@ -55,7 +55,7 @@ machine and turns it on with `-p remote-coding-ngosi-<hash>`.
 
 ## agy-remote
 
-    agy-remote ngosi ~/projects/remote-coding-tool-cli-demo
+    agy-remote ngosi ~/projects/remote-coding-agent-cli-demo
 
 demo/setup.sh installs `demo-agy-global` on ngosi when `agy` is there. The project brings the workspace plugin
 `demo-agy-workspace` in `.agents/plugins/`. agy-remote copies both into the mirror's `.agents/plugins/`. Plugin MCP
@@ -72,7 +72,7 @@ servers start only when Antigravity is signed in.
 | A7 | Workspace plugin skill | "What is the workspace plugin codeword?" | JUNIPER |
 | A8 | Global plugin skill | "What is the global plugin codeword?" | MAGNOLIA |
 | A9 | Plugin MCP servers | "Call plugin_info on both demo plugin servers" | JUNIPER-MCP and MAGNOLIA-MCP, host ngosi, PLUGIN_ROOT on ngosi |
-| A10 | Plugin hooks | on ngosi: `cat ~/.cache/remote-coding-tool-cli-demo/hooks.log` | agy-workspace-plugin and agy-global-plugin lines, run in each plugin's folder on ngosi |
+| A10 | Plugin hooks | on ngosi: `cat ~/.cache/remote-coding-agent-cli-demo/hooks.log` | agy-workspace-plugin and agy-global-plugin lines, run in each plugin's folder on ngosi |
 | A11 | Nothing installed here | `agy plugin list` on this machine | no demo-agy-* plugin |
 
 demo/setup.sh --reset ngosi also removes the demo plugins from ngosi.
