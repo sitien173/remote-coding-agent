@@ -18,6 +18,8 @@ const env = {
   CRH_FAKE_HOME: fwd(mkdtempSync(join(tmpdir(), "crh-fake-home-"))),
 };
 Object.assign(process.env, env);
+// These tests set the older CLAUDE_REMOTE_* names, which still work; a newer name in the user's shell would win over them.
+for (const k of ["HOME", "SSH", "ENV"]) delete process.env[`REMOTE_CODING_${k}`];
 
 /** Connects an MCP client the way Claude Code would, from an entry of the generated MCP config. */
 async function connect(server: { command: string; args: string[]; env?: Record<string, string> }) {
@@ -33,7 +35,7 @@ let remote: Client;
 before(async () => {
   const { mcpConfig } = await syncContext({ host: "fake", root });
   const servers = JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers;
-  [local, remote] = await Promise.all([connect(servers["claude-remote"]), connect(servers.remote)]);
+  [local, remote] = await Promise.all([connect(servers.harness), connect(servers.remote)]);
 });
 after(() => Promise.all([local.close(), remote.close()]));
 
@@ -105,7 +107,10 @@ test("a failing CLAUDE_REMOTE_ENV falls back to the login environment and says s
   const client = await startWithEnv("exit 3;");
   try {
     const first = await call(client, "bash", { command: "echo ran" });
-    assert.match(first.text, /^\[claude-remote: CLAUDE_REMOTE_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/);
+    assert.match(
+      first.text,
+      /^\[remote-coding-tool-cli: REMOTE_CODING_ENV "exit 3;" failed \(exit 3\)[^\n]*\]\nran\n$/,
+    );
     assert.equal((await call(client, "bash", { command: "echo ran" })).text, "ran\n");
   } finally {
     await client.close();
@@ -144,10 +149,10 @@ test("syncContext mirrors context and points hooks and MCP servers at the remote
 
   const servers = JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers;
   assert.deepEqual(servers.web, mcp.mcpServers.web);
-  assert.equal(servers["claude-remote"].command, process.execPath);
-  assert.equal(servers["claude-remote"].env.CLAUDE_REMOTE_ROOT, root);
+  assert.equal(servers.harness.command, process.execPath);
+  assert.equal(servers.harness.env.REMOTE_CODING_ROOT, root);
   assert.equal(servers.remote.timeout, 3_660_000);
-  assert.match(servers.remote.args.at(-1), /\.cache\/claude-remote\/server-\w{12}\.mjs\W+bash\W+fake/);
+  assert.match(servers.remote.args.at(-1), /\.cache\/remote-coding-tool-cli\/server-\w{12}\.mjs\W+bash\W+fake/);
   const fsStart = servers.fs.args.at(-1);
   assert.match(fsStart, /mcp-server-filesystem/);
   assert.match(fsStart, /@modelcontextprotocol\/server-filesystem@2\.4\.3/);

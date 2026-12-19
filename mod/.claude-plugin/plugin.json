@@ -4,6 +4,6 @@
   "description": "Shows the remote host, path, git branch, worktree and tmux windows of a claude-remote session above the prompt",
   "types": "./types/index.d.ts",
   "author": {
-    "name": "claude-remote"
+    "name": "remote-coding-tool-cli"
   }
 }

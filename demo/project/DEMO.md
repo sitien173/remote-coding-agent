@@ -1,9 +1,9 @@
 # claude-remote live test checklist
 
-Put it on a host from the claude-remote repo, then start a session on it:
+Put it on a host from the remote-coding-tool-cli repo, then start a session on it:
 
     demo/setup.sh ngosi
-    claude-remote ngosi ~/projects/claude-remote-demo
+    claude-remote ngosi ~/projects/remote-coding-tool-cli-demo
 
 Each part has a codeword, so an answer shows whether Claude really got it.
 
@@ -24,8 +24,8 @@ Each part has a codeword, so an answer shows whether Claude really got it.
 | 13 | Hooks (settings.json) | any prompt, then "cat .demo/hooks.log" | session-start, prompt, pre-tool lines from ngosi; HAZEL in context |
 | 14 | Hooks (settings.local.json) | after a reply, check .demo/hooks.log | stop-local line |
 | 15 | Project .mcp.json stdio server | "Call demo_echo with hi" | SAGE, hostname ngosi |
-| 16 | Status row | look above the prompt | ngosi:~/projects/claude-remote-demo, branch main, changes, tmux windows |
-| 17 | Worktree | claude-remote ngosi ~/projects/claude-remote-demo-wt | row shows worktree claude-remote-demo-wt, branch demo-wt |
+| 16 | Status row | look above the prompt | ngosi:~/projects/remote-coding-tool-cli-demo, branch main, changes, tmux windows |
+| 17 | Worktree | claude-remote ngosi ~/projects/remote-coding-tool-cli-demo-wt | row shows worktree remote-coding-tool-cli-demo-wt, branch demo-wt |
 | 18 | Remote files pane | /files | build/ dimmed, src/app.js marked M, notes/todo.md marked U |
 | 19 | Remote bash | "Run scripts/check.sh" | check ok on ngosi |
 | 20 | Localhost tunnel (optional) | node services/api/server.mjs on ngosi | only for plugin or ~/.claude.json localhost HTTP servers |

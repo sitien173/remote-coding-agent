@@ -1,5 +1,5 @@
 {
-  "name": "claude-remote",
+  "name": "remote-coding-tool-cli",
   "version": "0.1.0",
   "description": "Run a local Claude Code, Codex or Antigravity CLI session against a project on a remote machine over SSH",
   "type": "module",
@@ -21,7 +21,7 @@
     "demo": "bash demo/setup.sh"
   },
   "dependencies": {
-    "claude-remote": "link:"
+    "remote-coding-tool-cli": "link:"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

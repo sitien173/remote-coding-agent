@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 // The local half of the harness: tools that must run on the client, such as refreshing the local context mirror.
-// bash runs in remote-server.mjs on the remote host. CLAUDE_REMOTE_AGENT names the agent the mirror is for.
+// bash runs in remote-server.mjs on the remote host. REMOTE_CODING_AGENT names the agent the mirror is for.
 import { syncAgy } from "./agy.ts";
 import { syncCodex } from "./codex.ts";
 import type { Remote } from "./remote.ts";
 import { agentOf, reply, serve } from "./remote-server.mjs";
 import { syncContext } from "./sync.ts";
 
-const host = process.env.CLAUDE_REMOTE_HOST;
-const root = process.env.CLAUDE_REMOTE_ROOT;
-if (!host || !root) throw new Error("CLAUDE_REMOTE_HOST and CLAUDE_REMOTE_ROOT must be set");
+const host = process.env.REMOTE_CODING_HOST;
+const root = process.env.REMOTE_CODING_ROOT;
+if (!host || !root) throw new Error("REMOTE_CODING_HOST and REMOTE_CODING_ROOT must be set");
 const r: Remote = { host, root };
-const agent = agentOf(process.env.CLAUDE_REMOTE_AGENT);
+const agent = agentOf(process.env.REMOTE_CODING_AGENT);
 
 const tools = {
   claude: {
@@ -41,7 +41,7 @@ const tools = {
 }[agent];
 
 serve(
-  { name: agent === "claude" ? "claude-remote-local" : `${agent}-remote-local`, version: "0.2.0" },
+  { name: `${agent}-remote-local`, version: "0.2.0" },
   {
     sync_context: {
       description: tools.description,

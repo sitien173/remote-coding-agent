@@ -8,13 +8,14 @@ import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { AGY_ALLOW, AGY_DENY, syncAgy } from "../src/agy.ts";
 import { codexArgs, syncCodex, toml } from "../src/codex.ts";
+import { setting } from "../src/remote.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
 const tmp = (name: string) => fwd(mkdtempSync(join(tmpdir(), name)));
 const fakeHome = tmp("crh-agents-home-");
 const env = {
-  CLAUDE_REMOTE_HOME: tmp("crh-agents-mirrors-"),
-  CLAUDE_REMOTE_SSH: `node ${fwd(join(import.meta.dirname, "fake-ssh.mjs"))}`,
+  REMOTE_CODING_HOME: tmp("crh-agents-mirrors-"),
+  REMOTE_CODING_SSH: `node ${fwd(join(import.meta.dirname, "fake-ssh.mjs"))}`,
   CRH_FAKE_HOME: fakeHome,
   // Keep the real ~/.codex and ~/.gemini out of the tests.
   CODEX_HOME: join(fakeHome, ".codex"),
@@ -22,7 +23,8 @@ const env = {
 };
 Object.assign(process.env, env);
 // The user's own shell setting would change how servers start; these tests use the login shell.
-delete process.env.CLAUDE_REMOTE_ENV;
+for (const k of ["CLAUDE_REMOTE_ENV", "REMOTE_CODING_ENV", "CLAUDE_REMOTE_HOME", "CLAUDE_REMOTE_SSH"])
+  delete process.env[k];
 
 type Server = { command: string; args: string[]; env?: Record<string, string> };
 
@@ -49,6 +51,21 @@ function repo(name: string) {
   mkdirSync(root);
   return { top, root: fwd(root) };
 }
+
+test("settings read REMOTE_CODING_* first and fall back to CLAUDE_REMOTE_*", () => {
+  try {
+    process.env.CLAUDE_REMOTE_CLAUDE = "old";
+    assert.equal(setting("CLAUDE"), "old");
+    process.env.REMOTE_CODING_CLAUDE = "new";
+    assert.equal(setting("CLAUDE"), "new");
+    // An empty new value still wins, so it can turn an old one off.
+    process.env.REMOTE_CODING_CLAUDE = "";
+    assert.equal(setting("CLAUDE"), "");
+  } finally {
+    delete process.env.CLAUDE_REMOTE_CLAUDE;
+    delete process.env.REMOTE_CODING_CLAUDE;
+  }
+});
 
 test("toml writes strings, arrays and inline tables codex -c accepts", () => {
   assert.equal(toml('a "b"\nc\\'), '"a \\"b\\"\\nc\\\\"');
@@ -179,7 +196,7 @@ test("syncAgy mirrors .agents, runs hooks and MCP servers remotely and writes se
   assert.equal(run(servers.greet).stdout, "global hi\n");
   assert.equal(servers.remote.tools.bash.eager, true);
   assert.equal(servers.fs.tools.read_text_file.eager, true);
-  assert.equal(servers.harness.env.CLAUDE_REMOTE_AGENT, "agy");
+  assert.equal(servers.harness.env.REMOTE_CODING_AGENT, "agy");
 
   const session = JSON.parse(readFileSync(settings, "utf8"));
   assert.deepEqual(session.trustedWorkspaces, ["/mine", mirror]);

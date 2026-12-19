@@ -5,13 +5,13 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  claude-remote: 'link:'
+  remote-coding-tool-cli: 'link:'
 
 importers:
 
   .:
     dependencies:
-      claude-remote:
+      remote-coding-tool-cli:
         specifier: 'link:'
         version: 'link:'
     devDependencies:

@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { configDir, hasLsp, installedPlugins, localPort, remotePlugins } from "./plugins.ts";
-import { login, q, type Remote, run, sshArgv, sshStdio } from "./remote.ts";
+import { login, q, type Remote, run, setting, sshArgv, sshStdio } from "./remote.ts";
 import type { Agent } from "./remote-server.mjs";
 
 export type { Agent };
@@ -60,7 +60,7 @@ interface Hook {
 
 /** Local files for a remote project. Codex and Antigravity sessions live in a subdirectory named after the agent. */
 export function paths(r: Remote, agent: Agent = "claude") {
-  const home = process.env.CLAUDE_REMOTE_HOME ?? join(homedir(), ".claude-remote");
+  const home = setting("HOME") ?? join(homedir(), ".remote-coding-tool-cli");
   const base = agent === "claude" ? home : join(home, agent);
   const slug = `${r.host}${r.root}`.replace(/[^\w.-]+/g, "_");
   return {
@@ -130,7 +130,7 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
 export type ClaudeJsonServers = { user?: Record<string, Json>; local?: Record<string, Json>; instructions?: string };
 
 /**
- * Reads the remote home directory, copies remote-server.mjs to ~/.cache/claude-remote on the remote host, named by
+ * Reads the remote home directory, copies remote-server.mjs to ~/.cache/remote-coding-tool-cli on the remote host, named by
  * its content hash so an unchanged file is not sent again, lists the MCP servers of the agent's remote user config
  * (~/.claude.json for Claude Code) and renders the instruction files the agent would load. One SSH round trip.
  */
@@ -139,9 +139,9 @@ export async function prepareHost(
   agent: Agent = "claude",
 ): Promise<{ home: string; server: string; claudeJson: ClaudeJsonServers }> {
   const code = readFileSync(REMOTE_SERVER);
-  const name = `.cache/claude-remote/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
+  const name = `.cache/remote-coding-tool-cli/server-${createHash("sha256").update(code).digest("hex").slice(0, 12)}.mjs`;
   const list = login(`exec node "$HOME"/${name} list-mcp ${q(r.root)}${agent === "claude" ? "" : ` ${agent}`}`);
-  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/claude-remote && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
+  const script = `cd "$HOME" && pwd -P && f=${name} && { [ -f "$f" ] || { mkdir -p .cache/remote-coding-tool-cli && cat > "$f.$" && mv "$f.$" "$f"; }; } && { ${list} || true; }`;
   const res = await run({ host: r.host, root: "" }, script, { input: code });
   const [home, ...rest] = res.stdout.toString("utf8").split("\n");
   if (res.code || !home.trim()) throw new Error(`cannot prepare ${r.host} (exit ${res.code}): ${res.stderr}`);
@@ -154,11 +154,12 @@ export async function prepareHost(
 
 /** Variables the local harness server needs to find the remote project again. */
 function localEnv(r: Remote, agent: Agent): Record<string, string> {
-  const env: Record<string, string> = { CLAUDE_REMOTE_HOST: r.host, CLAUDE_REMOTE_ROOT: r.root };
-  if (agent !== "claude") env.CLAUDE_REMOTE_AGENT = agent;
-  for (const k of ["CLAUDE_REMOTE_SSH", "CLAUDE_REMOTE_HOME", "CLAUDE_REMOTE_ENV"]) {
-    const v = process.env[k];
-    if (v) env[k] = v;
+  const env: Record<string, string> = { REMOTE_CODING_HOST: r.host, REMOTE_CODING_ROOT: r.root };
+  if (agent !== "claude") env.REMOTE_CODING_AGENT = agent;
+  // Under the new names, whichever name the user set them with.
+  for (const k of ["SSH", "HOME", "ENV"]) {
+    const v = setting(k);
+    if (v) env[`REMOTE_CODING_${k}`] = v;
   }
   return env;
 }
@@ -169,14 +170,14 @@ function localEnv(r: Remote, agent: Agent): Record<string, string> {
  * host) and local (sync_context, on the client, because it writes the local mirror).
  */
 export function harnessServers(r: Remote, home: string, server: string, agent: Agent) {
-  const envCmd = process.env.CLAUDE_REMOTE_ENV;
-  // It loads CLAUDE_REMOTE_ENV itself, and falls back to the login environment when that fails.
+  const envCmd = setting("ENV");
+  // It loads REMOTE_CODING_ENV itself, and falls back to the login environment when that fails.
   const remote = sshStdio(
     r,
     {
       command: "node",
       args: [server, "bash", r.host, ...(envCmd ? [envCmd] : [])],
-      ...(agent === "claude" ? {} : { env: { CLAUDE_REMOTE_AGENT: agent } }),
+      ...(agent === "claude" ? {} : { env: { REMOTE_CODING_AGENT: agent } }),
     },
     { userEnv: false },
   ) as { command: string; args: string[] };
@@ -285,7 +286,7 @@ export async function syncContext(r: Remote) {
   // a per-server timeout above the 60 minute bash limit lifts that.
   servers.remote = { ...harness.remote, timeout: 3_660_000 };
   // sync_context writes the local mirror, so it runs on the client.
-  servers["claude-remote"] = harness.local;
+  servers.harness = harness.local;
   servers.fs = harness.fs;
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: servers }, null, 2));
   const plugin = remotePlugins(r, plugins, enabledPlugins);

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * A dependency-free MCP stdio server. claude-remote copies this file to the remote host and starts it there once per
+ * A dependency-free MCP stdio server. remote-coding-tool-cli copies this file to the remote host and starts it there once per
  * session, over one SSH connection, with `node remote-server.mjs bash <host>`. Each bash call then starts a shell
  * on the remote host directly instead of opening a new SSH connection. The local mcp.ts reuses serve().
  * Keep it to Node built-ins: the remote host has only Node, not this package's dependencies.
@@ -135,7 +135,7 @@ export const agentOf = (s) => (s === "codex" || s === "agy" ? s : "claude");
 
 /** Shell variables that describe the shell that printed the environment, not the environment to pass on. */
 const SHELL_STATE = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
-const MARK = "\0claude-remote-env\0";
+const MARK = "\0remote-coding-env\0";
 
 /**
  * The environment bash commands run with. By default the server's own, which it got from the login shell that
@@ -147,7 +147,7 @@ const MARK = "\0claude-remote-env\0";
 function loadEnv(envCmd) {
   if (!envCmd) return Promise.resolve({ env: process.env, warning: "" });
   return new Promise((resolve) => {
-    const child = spawn("bash", ["-c", `${envCmd} 'printf "\\0claude-remote-env\\0"; env -0'`], {
+    const child = spawn("bash", ["-c", `${envCmd} 'printf "\\0remote-coding-env\\0"; env -0'`], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     /** @type {Buffer[]} */
@@ -160,7 +160,7 @@ function loadEnv(envCmd) {
     const fail = (/** @type {string} */ why) =>
       resolve({
         env: process.env,
-        warning: `[claude-remote: CLAUDE_REMOTE_ENV ${JSON.stringify(envCmd)} ${why}; using the login environment]\n`,
+        warning: `[remote-coding-tool-cli: REMOTE_CODING_ENV ${JSON.stringify(envCmd)} ${why}; using the login environment]\n`,
       });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -302,7 +302,9 @@ if (process.argv[2] === "mcp") {
   const { user, local } = configServers(root, agentOf(agent));
   const server = Object.hasOwn(local, name) ? local[name] : Object.hasOwn(user, name) ? user[name] : undefined;
   if (!server?.command) {
-    console.error(`claude-remote: no stdio MCP server ${name} in the ${agentOf(agent)} user config for ${root}`);
+    console.error(
+      `remote-coding-tool-cli: no stdio MCP server ${name} in the ${agentOf(agent)} user config for ${root}`,
+    );
     process.exit(1);
   }
   const env = { ...process.env };
@@ -311,7 +313,7 @@ if (process.argv[2] === "mcp") {
   const child = spawn(expand(server.command), (server.args ?? []).map(expand), { stdio: "inherit", env, cwd });
   for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(sig, () => child.kill(sig));
   child.on("error", (e) => {
-    console.error(`claude-remote: cannot start MCP server ${name}: ${e.message}`);
+    console.error(`remote-coding-tool-cli: cannot start MCP server ${name}: ${e.message}`);
     process.exit(127);
   });
   child.on("exit", (code) => process.exit(code ?? 1));
@@ -498,7 +500,7 @@ if (process.argv[2] === "bash") {
   const host = process.argv[3] || hostname();
   const envCmd = process.argv[4];
   const root = process.cwd();
-  const agent = agentOf(process.env.CLAUDE_REMOTE_AGENT);
+  const agent = agentOf(process.env.REMOTE_CODING_AGENT);
   const a = AGENTS[agent];
   // Loads while the agent starts up; the first bash call waits for it.
   const ready = loadEnv(envCmd);
@@ -508,7 +510,7 @@ if (process.argv[2] === "bash") {
     : "";
   serve(
     {
-      name: "claude-remote",
+      name: "remote-coding-tool-cli",
       version: "0.2.0",
       instructions: `bash runs on SSH host ${host} in ${root}. File operations go through ${a.fs}, which run on the same host. Search with rg, grep or find through bash.${secrets}`,
     },

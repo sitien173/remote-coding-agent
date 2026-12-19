@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { launchAgent, parseCommandLine, resolveRoot } from "./launch.ts";
+import { setting } from "./remote.ts";
 import { watchStatus } from "./status.ts";
 import { syncContext } from "./sync.ts";
 
@@ -9,7 +10,7 @@ const USAGE = `Usage:
   claude-remote [ssh-host] [remote-dir] [-- claude-args...]   start Claude Code on a remote project
   claude-remote sync [ssh-host] [remote-dir]                  refresh the local context mirror
 
-ssh-host is a Host from ~/.ssh/config. It defaults to $CLAUDE_REMOTE_HOST.
+ssh-host is a Host from ~/.ssh/config. It defaults to $REMOTE_CODING_HOST.
 remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
 
 /** The remote-status mod: the remote branch, worktree and tmux windows above the prompt. */
@@ -21,7 +22,7 @@ const LOCAL_TOOLS = ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Gre
 /** The system prompt that tells Claude how to work on the remote project. */
 function prompt(host: string, root: string, mirror: string, home: string, userDir?: string): string {
   const s = posix.basename(root) || "work";
-  const userEnv = process.env.CLAUDE_REMOTE_ENV;
+  const userEnv = setting("ENV");
   return `# Remote harness
 
 This session works on a project on another machine. The local machine only holds Claude Code, the Claude login and the SSH keys.
@@ -66,11 +67,14 @@ Run dev servers, watchers and jobs that may take longer than 60 minutes in a tmu
 ## Context changes
 
 - The project's instructions (CLAUDE.md, AGENTS.md, .claude/rules and the user's ~/.claude/CLAUDE.md, read on ${host}) are loaded as a CLAUDE.md snapshot taken at session start. The user refreshes it with /remote-context, or adds a subdirectory's CLAUDE.md with /remote-context <dir>; the new snapshot applies after /compact or /clear. After you edit an instruction file, tell the user to run /remote-context and then /compact; mcp__remote__context reads the current files without changing the snapshot.
-- After .claude/ or .mcp.json change on ${host}, call mcp__claude-remote__sync_context. Then ask the user to run /reload-skills, or /reload-plugins for hooks and agents. Changes to .mcp.json or ~/.claude.json MCP servers need a new session.
+- After .claude/ or .mcp.json change on ${host}, call mcp__harness__sync_context. Then ask the user to run /reload-skills, or /reload-plugins for hooks and agents. Changes to .mcp.json or ~/.claude.json MCP servers need a new session.
 - Project hooks and stdio MCP servers run on ${host}.`;
 }
 
-const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, ["CLAUDE_REMOTE_HOST"]);
+const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, [
+  "REMOTE_CODING_HOST",
+  "CLAUDE_REMOTE_HOST",
+]);
 
 try {
   const root = await resolveRoot(host, dir);
@@ -92,7 +96,7 @@ try {
   const args = [
     ...["--mcp-config", mcpConfig],
     ...["--disallowedTools", LOCAL_TOOLS.join(",")],
-    ...["--allowedTools", "mcp__remote,mcp__fs,mcp__claude-remote"],
+    ...["--allowedTools", "mcp__remote,mcp__fs,mcp__harness"],
     ...["--settings", settings],
     ...(userDir ? ["--add-dir", userDir] : []),
     ...["--add-dir", synced.instructionsDir],
@@ -102,7 +106,7 @@ try {
   ];
   await launchAgent({
     name: "claude-remote",
-    command: process.env.CLAUDE_REMOTE_CLAUDE ?? "claude",
+    command: setting("CLAUDE") ?? "claude",
     args,
     cwd: mirror,
     host,

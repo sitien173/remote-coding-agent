@@ -41,7 +41,7 @@ export async function syncCodex(r: Remote) {
   // Codex loads AGENTS.md from its working directory; pull has emptied the mirror, so an old snapshot is gone.
   if (instructions) writeFileSync(join(mirror, "AGENTS.md"), instructions);
   const h = harnessServers(r, home, server, "codex");
-  // The harness's own tools need no approval prompt, as claude-remote allows mcp__remote and mcp__fs.
+  // The harness's own tools need no approval prompt, as claude-remote does for mcp__remote and mcp__fs.
   const approve = { default_tools_approval_mode: "approve" };
   const servers: Record<string, Record<string, unknown>> = {
     // bash's own limit is 60 minutes; the per-call timeout sits above it so Codex does not abort first.

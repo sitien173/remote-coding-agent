@@ -302,10 +302,10 @@ test("activity helpers read shell commands and tool paths", async () => {
   expect(readTargets("sed -n 1,20p src/a.ts && head -n 5 b.md", "")).toEqual(["src/a.ts", "b.md"]);
   expect(readTargets("rg -n foo", "src/a.ts:3:foo\nsrc/b.ts:9:foo")).toEqual(["src/a.ts", "src/b.ts"]);
   expect(readTargets("cat *.ts $HOME/x", "")).toEqual([]);
-  const at = { root: "/srv/app", home: "/home/k", mirror: "C:\\Users\\k\\.claude-remote\\app" };
+  const at = { root: "/srv/app", home: "/home/k", mirror: "C:\\Users\\k\\.remote-coding-tool-cli\\app" };
   expect(relative("/srv/app/src/a.ts", at)).toBe("src/a.ts");
   expect(relative("./src/../b.ts", at)).toBe("b.ts");
-  expect(relative("C:\\Users\\k\\.claude-remote\\app\\CLAUDE.md", at)).toBe("CLAUDE.md");
+  expect(relative("C:\\Users\\k\\.remote-coding-tool-cli\\app\\CLAUDE.md", at)).toBe("CLAUDE.md");
   expect(relative("/etc/hosts", at)).toBeUndefined();
   expect(relative("../other", at)).toBeUndefined();
   expect(fsTouch("mcp__fs__edit_file", { path: "/a", dryRun: true })).toEqual({ tone: "read", paths: ["/a"] });

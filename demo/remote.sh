@@ -20,7 +20,7 @@ init)
   git add -A
   # Global gitignores often exclude .claude/ and .mcp.json; the worktree needs them.
   git add -f .claude .mcp.json
-  git -c user.name=demo -c user.email=demo@example.invalid commit -q -m "claude-remote demo project"
+  git -c user.name=demo -c user.email=demo@example.invalid commit -q -m "remote-coding-tool-cli demo project"
   git worktree add -q -b demo-wt "$wt"
   # For the status row and the files pane: one modified file and one untracked file.
   sed -i 's/hello, /hi, /' src/app.js

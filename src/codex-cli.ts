@@ -6,11 +6,12 @@ const USAGE = `Usage:
   codex-remote [ssh-host] [remote-dir] [-- codex-args...]   start Codex on a remote project
   codex-remote sync [ssh-host] [remote-dir]                 refresh the local context mirror
 
-ssh-host is a Host from ~/.ssh/config. It defaults to $CODEX_REMOTE_HOST, then $CLAUDE_REMOTE_HOST.
+ssh-host is a Host from ~/.ssh/config. It defaults to $CODEX_REMOTE_HOST, then $REMOTE_CODING_HOST.
 remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
 
 const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, [
   "CODEX_REMOTE_HOST",
+  "REMOTE_CODING_HOST",
   "CLAUDE_REMOTE_HOST",
 ]);
 

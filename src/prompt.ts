@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { setting } from "./remote.ts";
 
 /** How an agent names the harness's MCP tools. */
 export interface ToolNames {
@@ -29,7 +30,7 @@ export function remotePrompt(o: {
 }): string {
   const { host, root, mirror, home, names: n } = o;
   const s = posix.basename(root) || "work";
-  const userEnv = process.env.CLAUDE_REMOTE_ENV;
+  const userEnv = setting("ENV");
   return `# Remote harness
 
 This session works on a project on another machine. The local machine only holds ${o.agent}, its login and the SSH keys.

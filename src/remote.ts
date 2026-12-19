@@ -14,6 +14,13 @@ export interface RunResult {
   all: Buffer;
 }
 
+/**
+ * A user setting: REMOTE_CODING_<name>, or the older CLAUDE_REMOTE_<name> when that is unset. An empty value counts
+ * as set, so REMOTE_CODING_ENV= turns off a CLAUDE_REMOTE_ENV that is still exported.
+ */
+export const setting = (name: string): string | undefined =>
+  process.env[`REMOTE_CODING_${name}`] ?? process.env[`CLAUDE_REMOTE_${name}`];
+
 /** Quotes a string for a POSIX shell. */
 export const q = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
 
@@ -21,22 +28,22 @@ export const q = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
 export const login = (script: string): string => `exec bash -lc ${q(script)}`;
 
 /**
- * ssh argv up to and including the host. CLAUDE_REMOTE_SSH replaces the ssh binary and may add
+ * ssh argv up to and including the host. REMOTE_CODING_SSH replaces the ssh binary and may add
  * options, for example "ssh -F /path/config". Connections are multiplexed where OpenSSH supports it.
  */
 export function sshArgv(host: string): string[] {
-  const base = (process.env.CLAUDE_REMOTE_SSH ?? "ssh").split(/\s+/).filter(Boolean);
+  const base = (setting("SSH") ?? "ssh").split(/\s+/).filter(Boolean);
   const mux =
     process.platform === "win32"
       ? []
-      : ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/claude-remote-%C", "-o", "ControlPersist=600"];
+      : ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/remote-coding-%C", "-o", "ControlPersist=600"];
   // Keepalives notice a dead link on the long-lived MCP sessions.
   return [...base, "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", ...mux, host];
 }
 
 /**
  * A stdio MCP server entry rewritten to start over ssh in r.root. Other fields, such as timeout, stay.
- * With CLAUDE_REMOTE_ENV set, the server starts in that shell, so it sees the user's interactive environment the way
+ * With REMOTE_CODING_ENV set, the server starts in that shell, so it sees the user's interactive environment the way
  * it would under a Claude Code started from that shell. userEnv: false keeps the faster login shell.
  */
 export function sshStdio(
@@ -47,7 +54,7 @@ export function sshStdio(
   const { command, args = [], env = {}, ...rest } = server;
   const vars = Object.entries(env).map(([k, v]) => `${k}=${v}`);
   const argv = [...(vars.length ? ["env", ...vars] : []), command, ...args].map(q).join(" ");
-  const envCmd = userEnv ? process.env.CLAUDE_REMOTE_ENV : undefined;
+  const envCmd = userEnv ? setting("ENV") : undefined;
   // Startup files may print to stdout, which carries the MCP stream. They print into /dev/null; fd 3 keeps the real
   // stdout and the server gets it back.
   const start = envCmd

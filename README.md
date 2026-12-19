@@ -1,6 +1,14 @@
-# claude-remote
+# remote-coding-tool-cli
 
-Run a local Claude Code session against a project on a remote machine over SSH. `codex-remote` and `agy-remote` do the same for OpenAI Codex and the Google Antigravity CLI; see [Codex and Antigravity](#codex-and-antigravity).
+Run a local coding agent against a project on a remote machine over SSH. Three commands, one per agent:
+
+| Command | Agent |
+| --- | --- |
+| `claude-remote` | Claude Code |
+| `codex-remote` | OpenAI Codex; see [Codex and Antigravity](#codex-and-antigravity) |
+| `agy-remote` | Google Antigravity CLI; see [Codex and Antigravity](#codex-and-antigravity) |
+
+Most of this README describes `claude-remote`; the other two share its SSH harness and remote tools.
 
 Claude Code and your Claude login stay on the client. The remote machine needs no Claude install, no login and no credentials. It only needs to accept your existing SSH key.
 
@@ -8,8 +16,8 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
 
 `claude-remote [host] [dir]` does four things:
 
-1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$CLAUDE_REMOTE_HOST`.
-2. Copies the project's Claude context into a local mirror under `~/.claude-remote/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
+1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$REMOTE_CODING_HOST`.
+2. Copies the project's Claude context into a local mirror under `~/.remote-coding-tool-cli/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
 3. Rewrites the mirrored context so it acts on the remote machine:
    - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
    - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
@@ -38,9 +46,9 @@ The remote user's level is mirrored too, unless the session is in the remote hom
 | Server | Tools | How it runs |
 | --- | --- | --- |
 | `fs` | The official [filesystem MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) `@modelcontextprotocol/server-filesystem@2.4.3`: `read_text_file`, `read_media_file`, `read_multiple_files`, `write_file`, `edit_file`, `list_directory`, `directory_tree`, `search_files`, `move_file`, `get_file_info` and more | On the remote host over one SSH session for the whole Claude session, so a call costs no SSH handshake. Allowed directories: the project, the remote home and `/tmp`. Uses a global `mcp-server-filesystem` when installed, otherwise `npx`. |
-| `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `CLAUDE_REMOTE_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/claude-remote/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
+| `remote` | `bash`: a fresh `bash -c` per call in the project, with the login environment (PATH from nvm, `~/.local/bin`) or the one `REMOTE_CODING_ENV` names, stdout and stderr merged, stdin empty, output clipped to the first and last 15000 bytes, default and maximum timeout 60 minutes. A timeout or cancel stops the command's whole process group. | On the remote host over one SSH session, like `fs`: `src/remote-server.mjs`, a dependency-free MCP server, is copied to `~/.cache/remote-coding-tool-cli/` on the remote host (named by content hash, sent only when changed) and started in a login shell. A call costs about 35 ms instead of a new SSH connection plus a login shell. The generated MCP config sets its `timeout` to 61 minutes, so Claude Code does not abort a long call first. |
 | `remote` | `context`: reads the remote instruction files as Claude Code would load them, without changing the snapshot. | In the same server as `bash`. |
-| `claude-remote` | `sync_context`: copies the remote `.claude/` context and `.mcp.json` into the mirror again. | Locally, because it writes the local mirror. |
+| `harness` | `sync_context`: copies the remote `.claude/` context and `.mcp.json` into the mirror again. | Locally, because it writes the local mirror. |
 
 Searching uses `rg`, `grep` or `find` through `bash`, or `search_files`.
 
@@ -52,11 +60,11 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 ⇄ ngosi:~/projects/refract  ⎇ main ↑1  ●2  worktree fix-ui  tmux refract: zsh,server
 ```
 
-`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.claude-remote/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
+`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.remote-coding-tool-cli/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
 
 ## Remote instructions
 
-At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.claude-remote/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
+At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.remote-coding-tool-cli/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
 
 ```text
 Launch   claude-remote <host> <dir>
@@ -120,7 +128,7 @@ The pane also shows Claude's work, as the [filetree](https://github.com/data-gob
 
 ```bash
 git clone <this repository>
-cd claude-remote
+cd remote-coding-tool-cli
 pnpm install
 pnpm link --global
 ```
@@ -136,13 +144,13 @@ claude-remote devbox ~/projects/api -- -p "run the tests"
 claude-remote sync devbox ~/projects/api         # refresh the mirror only
 ```
 
-Arguments after `--` go to `claude` unchanged. With `CLAUDE_REMOTE_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
+Arguments after `--` go to `claude` unchanged. With `REMOTE_CODING_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
 
 ### Reloading context
 
 When `.claude/` or `.mcp.json` change on the remote machine (for instruction files, see [Remote instructions](#remote-instructions)):
 
-1. Ask Claude to call `mcp__claude-remote__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
+1. Ask Claude to call `mcp__harness__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
 2. Run `/reload-skills` for skills, or `/reload-plugins` for hooks, agents and plugins.
 3. Restart the session for `.mcp.json` and `~/.claude.json` MCP server changes.
 
@@ -150,11 +158,13 @@ When `.claude/` or `.mcp.json` change on the remote machine (for instruction fil
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CLAUDE_REMOTE_HOST` | none | Default SSH host when the command line names none. |
-| `CLAUDE_REMOTE_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
-| `CLAUDE_REMOTE_HOME` | `~/.claude-remote` | Where mirrors and generated MCP configs live. |
-| `CLAUDE_REMOTE_CLAUDE` | `claude` | Claude Code executable. |
-| `CLAUDE_REMOTE_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
+| `REMOTE_CODING_HOST` | none | Default SSH host when the command line names none. |
+| `REMOTE_CODING_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
+| `REMOTE_CODING_HOME` | `~/.remote-coding-tool-cli` | Where mirrors and generated MCP configs live. |
+| `REMOTE_CODING_CLAUDE` | `claude` | Claude Code executable. |
+| `REMOTE_CODING_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
+
+Each variable is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-tool-cli`; an old `~/.claude-remote` directory is no longer used and can be deleted.
 
 On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
 
@@ -162,7 +172,7 @@ On Linux and macOS clients, connections reuse one SSH master connection for 10 m
 
 There is no command policy. Claude can run any command the SSH account can run on the remote machine. Use an account without root or sudo rights, on machines you control.
 
-With `CLAUDE_REMOTE_ENV`, every command Claude runs inherits what your shell startup files export, often API keys and tokens. A command that prints its environment puts them into the conversation. The server tells Claude not to print them, but that is an instruction, not a control.
+With `REMOTE_CODING_ENV`, every command Claude runs inherits what your shell startup files export, often API keys and tokens. A command that prints its environment puts them into the conversation. The server tells Claude not to print them, but that is an instruction, not a control.
 
 ## Limitations
 
@@ -189,7 +199,7 @@ codex-remote sync devbox ~/projects/api                # refresh the mirror only
 
 | | `codex-remote` | `agy-remote` |
 | --- | --- | --- |
-| Mirror | `~/.claude-remote/codex/<host+path>` | `~/.claude-remote/agy/<host+path>` |
+| Mirror | `~/.remote-coding-tool-cli/codex/<host+path>` | `~/.remote-coding-tool-cli/agy/<host+path>` |
 | Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json` | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json` |
 | Remote MCP servers | The harness's only. Codex keeps its servers in TOML, which the remote helper does not read. | The project's `.agents/mcp_config.json` and the remote `~/.gemini/config/mcp_config.json`; stdio servers start over SSH, `localhost` URLs get a tunnel. |
 | Hooks | Run on the remote host in the project. | Run on the remote host in `.agents/`, through `src/hook.ts`. |
@@ -204,11 +214,11 @@ Not carried over from `claude-remote`: the status row, the Remote files pane and
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CODEX_REMOTE_HOST`, `AGY_REMOTE_HOST` | `CLAUDE_REMOTE_HOST` | Default SSH host. |
+| `CODEX_REMOTE_HOST`, `AGY_REMOTE_HOST` | `REMOTE_CODING_HOST` | Default SSH host. |
 | `CODEX_REMOTE_CODEX`, `AGY_REMOTE_AGY` | `codex`, `agy` | The agent executable. |
 | `AGY_REMOTE_CONFIG_DIR` | `~/.gemini/antigravity-cli` | Where `agy` keeps the `settings.json` whose permissions and trusted workspaces the session keeps. |
 
-`CLAUDE_REMOTE_SSH`, `CLAUDE_REMOTE_HOME` and `CLAUDE_REMOTE_ENV` apply to all three commands.
+`REMOTE_CODING_SSH`, `REMOTE_CODING_HOME` and `REMOTE_CODING_ENV` apply to all three commands.
 
 ## Live demo
 
@@ -216,7 +226,7 @@ Not carried over from `claude-remote`: the status row, the Remote files pane and
 
 ```bash
 pnpm demo ngosi                                   # or: bash demo/setup.sh ngosi [dir under the remote home]
-claude-remote ngosi ~/projects/claude-remote-demo
+claude-remote ngosi ~/projects/remote-coding-tool-cli-demo
 pnpm demo --reset ngosi                           # removes the project, its -wt worktree and its tmux session
 ```
 
