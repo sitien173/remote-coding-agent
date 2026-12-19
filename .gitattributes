@@ -1,0 +1,5 @@
+# Keep LF everywhere, including Windows checkouts: biome expects LF and the shell scripts run on POSIX hosts.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
