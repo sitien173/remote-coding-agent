@@ -56,6 +56,8 @@ export type Activity = {
   branch?: Tone;
   /** The git and gh commands of Claude's last shell command that ran any, and how it went. */
   git?: { text: string; state: "running" | "done" | "failed" };
+  /** The file the pane is copying from the remote host to open locally. */
+  opening?: string;
 };
 
 /** One remote instruction file as mcp__remote__context lists it. */

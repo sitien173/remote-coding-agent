@@ -1,5 +1,6 @@
 import { expect, test } from "claude-code/testing";
 import { fsTouch, gitActions, isReadOnly, readTargets, relative } from "./activity";
+import { openCommand, parseChunk, parseWrite, readScript, writeScripts } from "./open";
 import { stamp } from "./register";
 
 const STATUS = {
@@ -60,13 +61,20 @@ const PANE = {
 } as const;
 
 /** The model's shell commands and their answers; the mod's own listing calls answer with listing(). */
-type Bash = { listing?: (command: string) => string; run?: (command: string) => { text: string; isError?: boolean } };
+type Bash = {
+  listing?: (command: string) => string;
+  run?: (command: string) => { text: string; isError?: boolean };
+  /** Local files other than the status file, such as an opened copy read back as bytes. */
+  read?: (path: string) => string | { base64: string };
+};
 
 // biome-ignore lint/suspicious/noExplicitAny: the test harness's hook registrar
 function remoteSession(on: any, bash: Bash = {}) {
   const listing = bash.listing ?? (() => LISTING);
   on("session.start", (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }));
   on("fs.read", (_: unknown, e: { path: string }) => {
+    const other = /\.status\.json$/.test(e.path) ? undefined : bash.read?.(e.path);
+    if (other !== undefined) return { value: other };
     expect(e.path).toMatch(/[\\/]mirror[\\/]x\.status\.json$/);
     return { value: JSON.stringify(STATUS) };
   });
@@ -284,6 +292,106 @@ test("a failed git command shows a cross, and a read-only command lists nothing"
   await $.tool.call({ tool: "mcp__remote__bash", command: "git push origin main" });
   const texts = await paneWhen($, (t) => t.some((x) => x.text === "✗"));
   expect(texts.some((t) => t.text === "git push")).toBe(true);
+});
+
+/** Answers the mod's chunk reads of a remote file with stamp and the file's base64. */
+const chunkOf = (stamp: string, base64: string) => (command: string) =>
+  command.includes("@@DATA") ? { text: `@@STAT ${stamp}\n@@DATA ${base64}` } : undefined;
+
+test("pressing a file opens a local copy in its default app, and a save goes back to the remote host", async ($, on) => {
+  const commands: string[] = [];
+  let remoteStamp = "3 2026-12-19 10:00:00.100000000 +0000";
+  let mtimeMs = 1000;
+  let local = "aGkK";
+  remoteSession(on, {
+    run: (command) => {
+      commands.push(command);
+      const chunk = chunkOf(remoteStamp, "aGkK")(command);
+      if (chunk) return chunk;
+      if (command.includes("base64 -d")) {
+        if (!command.includes(`'${remoteStamp}'`)) return { text: `@@CONFLICT ${remoteStamp}` };
+        remoteStamp = "4 2026-12-19 10:05:00.200000000 +0000";
+        return { text: `@@STAT ${remoteStamp}` };
+      }
+      return { text: "" };
+    },
+    read: (path) => (/x\.open[\\/]notes\.md$/.test(path) ? { base64: local } : undefined) as { base64: string },
+  });
+  const written: { path: string; base64?: string }[] = [];
+  const copies: { from: string; to: string }[] = [];
+  const runs: { argv: readonly string[]; env?: Record<string, string> }[] = [];
+  const toasts: string[] = [];
+  on("fs.write", (_: unknown, e: { path: string; base64?: string }) => {
+    written.push({ path: e.path, base64: e.base64 });
+    return { value: undefined };
+  });
+  on("fs.stat", () => ({ value: { kind: "file", size: 3, mtimeMs, isLink: false, version: 1 } }));
+  on("fs.copy", (_: unknown, e: { from: string; to: string }) => {
+    copies.push(e);
+    return { value: undefined };
+  });
+  on("session.info", () => ({ value: { transcriptPath: "", platform: "windows" } }));
+  on("env.get", () => ({ value: undefined }));
+  on("process.run", (_: unknown, e: { argv: readonly string[]; init?: { env?: Record<string, string> } }) => {
+    runs.push({ argv: e.argv, env: e.init?.env });
+    return { value: { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false } };
+  });
+  on("ui.toast", (_: unknown, e: { text?: string }) => {
+    toasts.push(e.text ?? "");
+    return { value: undefined };
+  });
+  await $.session.start({ cwd: "/mirror/x", surface: "terminal", isInteractive: true });
+  await paneWhen($, (t) => t.some((x) => x.text === "notes.md"));
+  const press = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+    await ui.press({ key: "open:notes.md" });
+    await ui.unmount();
+  };
+
+  await press();
+  expect(commands.some((c) => c.includes("dd if='notes.md' bs=18000 skip=0"))).toBe(true);
+  expect(written.at(-1)?.path).toMatch(/[\\/]mirror[\\/]x\.open[\\/]notes\.md$/);
+  expect(written.at(-1)?.base64).toBe("aGkK");
+  expect(runs.at(-1)?.argv[0]).toBe("powershell.exe");
+  expect(runs.at(-1)?.env?.REMOTE_OPEN_PROGRAM).toMatch(/\\mirror\\x\.open\\notes\.md$/);
+  expect(toasts.at(-1)).toContain("Opened notes.md");
+
+  // A save: the copy's modified time moves, and the next press sends it back before it copies again.
+  mtimeMs = 2000;
+  local = "aGkhCg==";
+  await press();
+  const sent = commands.find((c) => c.includes("base64 -d"));
+  expect(sent).toContain("printf %s 'aGkhCg=='");
+  expect(sent).toContain("'3 2026-12-19 10:00:00.100000000 +0000'");
+  expect(toasts).toContain("Saved notes.md to the remote host");
+  expect(copies).toEqual([]);
+
+  // The remote file changes behind the copy: the save is not sent, and opening again keeps the edits as .mine.
+  remoteStamp = "9 2026-12-19 11:00:00.000000000 +0000";
+  mtimeMs = 3000;
+  await press();
+  expect(toasts.some((t) => t.includes("changed on the remote host since you opened it"))).toBe(true);
+  expect(copies.at(-1)?.to).toMatch(/notes\.md\.mine$/);
+});
+
+test("open helpers read in chunks, write back under a stamp check and launch per platform", async () => {
+  expect(readScript("a b.ts", 2)).toContain("dd if='a b.ts' bs=18000 skip=2 count=1");
+  expect(parseChunk("warning\n@@STAT 3 t\n@@DATA aGkK")).toEqual({ stamp: "3 t", data: "aGkK" });
+  expect(() => parseChunk("stat: cannot stat 'x': No such file")).toThrow("No such file");
+  const big = "A".repeat(96_000 * 2 + 8);
+  const scripts = writeScripts("x.ts", big, "/tmp/t", "3 t");
+  expect(scripts).toHaveLength(3);
+  expect(scripts[0]).toContain("base64 -d > '/tmp/t'");
+  expect(scripts[1]).toContain("base64 -d >> '/tmp/t'");
+  expect(scripts[2]).toContain("'3 t'");
+  expect(writeScripts("e", "", "/tmp/t", "0 t")[0]).toContain(": > '/tmp/t'");
+  expect(parseWrite("@@STAT 4 u")).toEqual({ stamp: "4 u" });
+  expect(parseWrite("@@CONFLICT 9 v")).toEqual({ conflict: "9 v" });
+  expect(openCommand("macos", "/m/x.open/a.ts").argv).toEqual(["open", "--", "/m/x.open/a.ts"]);
+  expect(openCommand("linux", "/m/a.ts").argv.at(-1)).toBe("/m/a.ts");
+  const editor = openCommand("windows", "C:/m/x.open/a.ts", 'code -r');
+  expect(editor.env).toEqual({ REMOTE_OPEN_PROGRAM: "code", REMOTE_OPEN_ARGS: '-r "C:\\m\\x.open\\a.ts"' });
+  expect(openCommand("linux", "/m/a.ts", "subl -n").argv.slice(-3)).toEqual(["subl", "-n", "/m/a.ts"]);
 });
 
 test("activity helpers read shell commands and tool paths", async () => {

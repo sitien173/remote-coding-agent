@@ -4,6 +4,8 @@
 // - a "Remote files" pane with the remote project's file tree, git status and changed line counts, listed through
 //   mcp__remote__bash, which runs on the remote host over the session's open connection. Files Claude reads, writes
 //   and commits light up there, folders open to show them, and the git and gh commands Claude runs show at the bottom;
+// - pressing a file in the pane opens a local copy in its default app, or REMOTE_CODING_EDITOR; a save there goes back
+//   to the remote host unless the remote file changed since (then the next save overwrites it);
 // - /remote-context, which rewrites the CLAUDE.md snapshot of the remote instruction files that Claude Code loads, so
 //   an edit reaches Claude only when the person asks (from the next /compact or /clear).
 // The session's working directory is the mirror, so a session without that file is not a claude-remote one.
@@ -21,6 +23,19 @@ import {
   readTargets,
   relative,
 } from "./activity";
+import {
+  MAX_OPEN_BYTES,
+  type Platform,
+  READ_CHUNK,
+  localCopy,
+  openCommand,
+  parseChunk,
+  parseWrite,
+  q,
+  readScript,
+  sizeOf,
+  writeScripts,
+} from "./open";
 
 const PANE = "remote-files";
 const status = atom({ plugin: "remote-status", key: "status" } as const, null);
@@ -48,9 +63,6 @@ export function stamp(ms: number): string {
 
 /** Marks the listing script; a tool.call hook that sees it knows the call is the mod's own. */
 const MARK = "@@ROOT";
-
-/** Quotes a string for a POSIX shell. */
-const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /**
  * One remote shell script for the git status of the project, its changed line counts and the listing of each
@@ -248,6 +260,133 @@ function failed(answer: unknown): boolean {
   return a.isError === true || a.result?.isError === true;
 }
 
+/** Remote files opened in a local app, by path relative to the project root. */
+type Opened = {
+  /** The local copy, beside the mirror. */
+  local: string;
+  /** The remote file's stamp when the copy was taken or last sent back. */
+  stamp: string;
+  /** The local copy's modified time then: a later one is a save to send back. */
+  mtimeMs: number;
+  /** A save already reported as not sent, by its modified time, so the poll reports it once. */
+  reportedMs?: number;
+};
+const opened = new Map<string, Opened>();
+/** At most this many chunk reads at once. */
+const PARALLEL = 4;
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+/** Runs one of the mod's own remote scripts and resolves its output; a failed one throws its last line. */
+async function remote($: EngineInterface, command: string): Promise<string> {
+  const answer = await $.tool.call({ tool: "mcp__remote__bash", command, timeout_ms: 60_000 });
+  const text = textOf(answer);
+  if (!failed(answer)) return text;
+  const last = text.trim().split("\n").filter((l) => l && !/^\[exit \d+\]$/.test(l)).at(-1);
+  throw new Error(last || "the remote command failed");
+}
+
+/** Reads a remote file in chunks, a few calls at a time; throws when it changes on the way. */
+async function download($: EngineInterface, path: string): Promise<{ stamp: string; base64: string }> {
+  const first = parseChunk(await remote($, readScript(path, 0)));
+  const size = sizeOf(first.stamp);
+  if (size > MAX_OPEN_BYTES) throw new Error(`it is ${mb(size)}; the pane opens files up to ${mb(MAX_OPEN_BYTES)}`);
+  const parts = [first.data];
+  const count = Math.ceil(size / READ_CHUNK);
+  for (let i = 1; i < count; i += PARALLEL) {
+    const batch = Array.from({ length: Math.min(PARALLEL, count - i) }, (_, k) =>
+      remote($, readScript(path, i + k)).then(parseChunk),
+    );
+    for (const chunk of await Promise.all(batch)) {
+      if (chunk.stamp !== first.stamp) throw new Error("it changed on the remote host while it was copied; try again");
+      parts.push(chunk.data);
+    }
+  }
+  return { stamp: first.stamp, base64: parts.join("") };
+}
+
+/** Hands a local file to REMOTE_CODING_EDITOR, or else the default app for its type. */
+async function launch($: EngineInterface, file: string): Promise<void> {
+  const { platform } = await $.session.info();
+  const editor = (await $.env.get("REMOTE_CODING_EDITOR"))?.trim() || undefined;
+  const { argv, env } = openCommand((platform ?? "unknown") as Platform, file, editor);
+  const run = await $.process.run(argv, { ...(env ? { env } : {}), timeoutMs: 15_000 });
+  if (run.exitCode !== 0) throw new Error(run.stderr.trim().split("\n")[0] || `${argv[0]} exited with ${run.exitCode}`);
+}
+
+/**
+ * Copies a remote file beside the mirror and opens it locally. Pending saves go back first; edits whose save met a
+ * remote change are kept as <file>.mine before the remote version replaces them.
+ */
+async function openRemote($: EngineInterface, path: string, mirror: string): Promise<void> {
+  const local = localCopy(mirror, path);
+  await update($, activity, (a) => ({ ...a, opening: path }));
+  try {
+    await sendSaves($);
+    const known = opened.get(path);
+    const now = known ? await $.fs.stat(local).catch(() => undefined) : undefined;
+    const kept = known && now && now.mtimeMs !== known.mtimeMs ? `${local}.mine` : "";
+    if (kept) await $.fs.copy(local, kept);
+    const { stamp, base64 } = await download($, path);
+    await $.fs.write(local, { base64 });
+    const { mtimeMs } = await $.fs.stat(local);
+    opened.set(path, { local, stamp, mtimeMs });
+    await launch($, local);
+    $.ui.toast(kept ? `Opened the remote ${path}; your unsent edits are in ${kept}` : `Opened ${path}; saving it sends it back to the remote host`);
+  } catch (err) {
+    $.ui.toast(`Could not open ${path}: ${messageOf(err)}`, { timeoutMs: 8000 });
+  } finally {
+    await update($, activity, (a) => ({ ...a, opening: a.opening === path ? undefined : a.opening })).catch(() => {});
+  }
+}
+
+/** A send of saved files under way; a call meanwhile shares it. */
+let sending: Promise<void> | undefined;
+
+/**
+ * Sends the opened files saved since their copy back to the remote host, each only while the remote file is as it was
+ * copied. A save that meets a remote change is not sent and says so once; the next save then overwrites the remote
+ * version, which the person chose after that warning.
+ */
+function sendSaves($: EngineInterface): Promise<void> {
+  if (!opened.size) return Promise.resolve();
+  sending ??= (async () => {
+    for (const [path, o] of opened) {
+      const now = await $.fs.stat(o.local).catch(() => undefined);
+      if (!now) {
+        opened.delete(path);
+        continue;
+      }
+      if (now.mtimeMs === o.mtimeMs || now.mtimeMs === o.reportedMs) continue;
+      try {
+        if (now.size > MAX_OPEN_BYTES) throw new Error(`it is over ${mb(MAX_OPEN_BYTES)}`);
+        const { base64 } = await $.fs.read(o.local, { as: "bytes" });
+        const tmp = `/tmp/remote-open-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        let out = "";
+        for (const command of writeScripts(path, base64, tmp, o.stamp)) out = await remote($, command);
+        const result = parseWrite(out);
+        if ("conflict" in result) {
+          opened.set(path, { ...o, stamp: result.conflict, reportedMs: now.mtimeMs });
+          $.ui.toast(
+            `${path} changed on the remote host since you opened it, so your save was not sent. Save again to overwrite the remote version, or open it from the pane to get it.`,
+            { timeoutMs: 12_000 },
+          );
+          continue;
+        }
+        opened.set(path, { local: o.local, stamp: result.stamp, mtimeMs: now.mtimeMs });
+        $.ui.toast(`Saved ${path} to the remote host`);
+        void light($, { [path]: "write" }).catch(() => {});
+      } catch (err) {
+        opened.set(path, { ...o, reportedMs: now.mtimeMs });
+        $.ui.toast(`Could not send ${path} to the remote host: ${messageOf(err)}`, { timeoutMs: 12_000 });
+      }
+    }
+  })().finally(() => {
+    sending = undefined;
+  });
+  return sending;
+}
+
 /** Lights what an mcp__fs__* call read or wrote. search_files names the files it found in its output. */
 async function afterFs($: EngineInterface, touch: { tone: Tone; paths: string[] }, answer: unknown, mirror: string) {
   const t = await read($, tree);
@@ -365,6 +504,7 @@ export const register: Register = (on) => {
       if (isRemote) {
         const t = await read($, tree);
         if (!t.dirs[""] && !t.isLoading && !t.error) void refresh($);
+        void sendSaves($).catch(() => {});
       }
       if (text === last) return;
       const isFirst = last === "";
@@ -495,9 +635,12 @@ export const register: Register = (on) => {
                 {indent}
                 {"  "}
               </Text>
-              <Text color={tone ? TONE[tone] : undefined} bold={Boolean(tone)} dimColor={entry.isIgnored && !tone}>
-                {entry.name}
-              </Text>
+              <Button key={`open:${path}`} onPress={() => openRemote($, path, mirror)}>
+                <Text color={tone ? TONE[tone] : undefined} bold={Boolean(tone)} dimColor={entry.isIgnored && !tone}>
+                  {entry.name}
+                </Text>
+              </Button>
+              {a.opening === path ? <Text dimColor>opening…</Text> : null}
               {mark(t.git[path])}
               {counts && counts[0] ? <Text color="diffAdded">+{counts[0]}</Text> : null}
               {counts && counts[1] ? <Text color="diffRemoved">-{counts[1]}</Text> : null}
