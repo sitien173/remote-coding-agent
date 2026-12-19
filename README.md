@@ -143,6 +143,8 @@ Node runs the TypeScript sources directly, so there is no build step. Node does 
 claude-remote devbox ~/projects/api              # interactive session
 claude-remote devbox ~/projects/api -- --model opus -c
 claude-remote devbox ~/projects/api -- -p "run the tests"
+claude-remote --print "run the tests" devbox ~/projects/api   # one turn, then exit (all three commands)
+claude-remote --yolo devbox ~/projects/api       # no permission prompts (all three commands)
 claude-remote sync devbox ~/projects/api         # refresh the mirror only
 claude-remote plugins status devbox ~/projects/api  # which plugins load, which settings decided, and why
 claude-remote plugins trust devbox ~/projects/api   # review and approve the remote host's plugins
@@ -150,6 +152,21 @@ claude-remote plugins prune                         # remove install records of 
 ```
 
 Arguments after `--` go to `claude` unchanged. With `REMOTE_CODING_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
+
+### Non-interactive runs, --yolo and trust
+
+`claude-remote`, `codex-remote` and `agy-remote` take the same options before `--`:
+
+| Option | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| `--print <prompt>`, `-p <prompt>` | `claude -p <prompt>` | `codex exec <prompt>` | `agy -p <prompt>` |
+| `--yolo` or `REMOTE_CODING_YOLO=1` | `--dangerously-skip-permissions`, without its warning dialog; remote plugins that wait for approval load for this session (named at launch, not recorded as approved) | `--dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust` | `--dangerously-skip-permissions` |
+
+`--print` exits with the agent's exit code, so scripts and CI can use it. With `agy-remote --print`, add `--yolo`: in print mode Antigravity refuses every tool it would ask about, the harness's remote tools too.
+
+The mirror is trusted on every start, so no trust prompt appears: `claude-remote` sets `hasTrustDialogAccepted` for the mirror directory in `~/.claude.json` (that one entry), `codex-remote` trusts it in its profile file, and `agy-remote` in its session settings.
+
+`--yolo` turns off the prompts that would stop a command before it runs: anything the model or a plugin asks for runs. Use it with a remote host and project you trust. The harness's own limits stay: Claude Code and Codex still have no local shell or file tools. Antigravity's `--dangerously-skip-permissions` may also approve the local commands and writes its session rules deny; this is not tested.
 
 ### Reloading context
 
@@ -175,7 +192,7 @@ On Linux and macOS clients, connections reuse one SSH master connection for 10 m
 
 ## Security
 
-Plugins copied from the remote host run on the client: their hooks, MCP servers that use the plugin's own files, and mods. None loads before you approve its exact commit with `claude-remote plugins trust`.
+Plugins copied from the remote host run on the client: their hooks, MCP servers that use the plugin's own files, and mods. None loads before you approve its exact commit with `claude-remote plugins trust`, except under `--yolo`, which loads the waiting ones for that session and names them at launch.
 
 There is no command policy. Claude can run any command the SSH account can run on the remote machine. Use an account without root or sudo rights, on machines you control.
 

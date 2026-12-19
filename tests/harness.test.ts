@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { approve, removeInstalls, staleMirrorInstalls, storePath } from "../src/plugin-store.ts";
 import { watchStatus } from "../src/status.ts";
-import { syncContext } from "../src/sync.ts";
+import { syncContext, trustClaudeProject } from "../src/sync.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
 const root = fwd(mkdtempSync(join(tmpdir(), "crh-remote-")));
@@ -536,6 +536,14 @@ test("syncContext loads approved plugins from the remote host's cache and holds 
   assert.deepEqual(first.pluginDirs, []);
   assert.ok(!existsSync(storePath("skilled@m", "c1")));
 
+  // --yolo: they load for this session without approval, with a notice, and nothing is recorded as approved.
+  const yolo = await syncContext({ host: "fake", root: project }, { yolo: true });
+  assert.deepEqual(yolo.pending, []);
+  assert.ok(yolo.pluginDirs.includes(storePath("skilled@m", "c1")));
+  assert.match(yolo.notices.join("\n"), /--yolo: .*skilled@m \(c1\)/);
+  assert.equal(JSON.parse(readFileSync(yolo.settings, "utf8")).skipDangerousModePermissionPrompt, true);
+  assert.equal((await syncContext({ host: "fake", root: project })).pending.length, 3);
+
   // Approved: copied into the store and loaded with --plugin-dir; their plugin@marketplace keys stay off.
   approve(first.pending);
   const second = await syncContext({ host: "fake", root: project });
@@ -755,4 +763,24 @@ test("the status watcher reports the remote branch, changes and worktree", async
   );
   await watch(worktree, (s) => s.branch === "side");
   assert.equal(status().worktree, worktree.split("/").at(-1));
+});
+
+test("trustClaudeProject trusts one directory in Claude Code's global config and keeps the rest", () => {
+  const file = join(env.CLAUDE_CONFIG_DIR, ".claude.json");
+  const had = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  try {
+    rmSync(file, { force: true });
+    assert.equal(trustClaudeProject("/nowhere"), false, "no config yet: nothing written");
+    assert.ok(!existsSync(file));
+    writeFileSync(file, JSON.stringify({ numStartups: 3, projects: { "/other": { allowedTools: ["a"] } } }));
+    const dir = mkdtempSync(join(tmpdir(), "crh-trust-"));
+    assert.equal(trustClaudeProject(dir), true);
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(config.numStartups, 3);
+    assert.deepEqual(config.projects["/other"], { allowedTools: ["a"] });
+    assert.equal(config.projects[fwd(resolve(dir))].hasTrustDialogAccepted, true);
+  } finally {
+    if (had === undefined) rmSync(file, { force: true });
+    else writeFileSync(file, had);
+  }
 });

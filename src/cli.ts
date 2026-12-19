@@ -2,21 +2,23 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { launchAgent, parseCommandLine, resolveRoot } from "./launch.ts";
+import { launchAgent, parseCommandLine, RUN_OPTIONS, resolveRoot } from "./launch.ts";
 import { approve, removeInstalls, staleMirrorInstalls } from "./plugin-store.ts";
 import { setting } from "./remote.ts";
 import { watchStatus } from "./status.ts";
-import { syncContext } from "./sync.ts";
+import { syncContext, trustClaudeProject } from "./sync.ts";
 
 const USAGE = `Usage:
-  claude-remote [ssh-host] [remote-dir] [-- claude-args...]   start Claude Code on a remote project
+  claude-remote [options] [ssh-host] [remote-dir] [-- claude-args...]   start Claude Code on a remote project
   claude-remote sync [ssh-host] [remote-dir]                  refresh the local context mirror
   claude-remote plugins status [ssh-host] [remote-dir]        show which plugins load in a session, and why
   claude-remote plugins trust [ssh-host] [remote-dir]         review and approve the remote host's plugins
   claude-remote plugins prune                                 remove install records of mirrors that are gone
 
 ssh-host is a Host from ~/.ssh/config. It defaults to $REMOTE_CODING_HOST.
-remote-dir starts with /, ~ or . and defaults to the remote home directory.`;
+remote-dir starts with /, ~ or . and defaults to the remote home directory.
+
+${RUN_OPTIONS}`;
 
 /** The remote-status mod: the remote branch, worktree and tmux windows above the prompt. */
 const STATUS_MOD = resolve(import.meta.dirname, "../mod");
@@ -167,14 +169,11 @@ async function pluginsCommand(argv: string[]): Promise<never> {
 
 if (process.argv[2] === "plugins") await pluginsCommand(process.argv.slice(3));
 
-const { host, dir, syncOnly, extra } = parseCommandLine(process.argv.slice(2), USAGE, HOST_VARS);
+const { host, dir, syncOnly, extra, yolo, print } = parseCommandLine(process.argv.slice(2), USAGE, HOST_VARS);
 
 try {
   const root = await resolveRoot(host, dir);
-  const synced = await syncContext({
-    host,
-    root,
-  });
+  const synced = await syncContext({ host, root }, { yolo });
   const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = synced;
   if (warnings) console.error(`claude-remote: sync skipped some files:\n${warnings}`);
   for (const notice of synced.notices) console.error(`claude-remote: ${notice}`);
@@ -195,8 +194,12 @@ try {
     ...["--add-dir", synced.instructionsDir],
     ...["--append-system-prompt", prompt(host, root, mirror, home, userDir)],
     ...[STATUS_MOD, ...pluginDirs].flatMap((d) => ["--plugin-dir", d]),
+    ...(yolo ? ["--dangerously-skip-permissions"] : []),
     ...extra,
+    ...(print === undefined ? [] : ["-p", print]),
   ];
+  // The mirror is the harness's own directory: trusted without the dialog, in print mode too.
+  trustClaudeProject(mirror);
   await launchAgent({
     name: "claude-remote",
     command: setting("CLAUDE") ?? "claude",
@@ -205,7 +208,8 @@ try {
     host,
     forwards,
     env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
-    helpers: [watchStatus(host, root, home, status)],
+    // The status row only shows in an interactive session.
+    helpers: print === undefined ? [watchStatus(host, root, home, status)] : [],
   });
 } catch (e) {
   console.error(`claude-remote: ${(e as Error).message}`);

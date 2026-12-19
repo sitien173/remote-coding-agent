@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fetchPlugin } from "./plugin-store.ts";
 import { localPort, pluginServersOnRemote, subPluginPaths } from "./plugins.ts";
 import { remotePrompt, type ToolNames } from "./prompt.ts";
@@ -154,23 +154,24 @@ async function copyCodexPlugins(r: Remote, plugins: CodexPlugin[]) {
 }
 
 /**
- * Writes the Codex profile that turns the copied plugins on for sessions on this mirror,
- * <CODEX_HOME>/remote-coding-<host>-<hash>.config.toml, and returns its name for `codex -p`. With no plugins, the file is
- * removed and there is no profile. config.toml is never written.
+ * Writes the Codex profile for sessions on this mirror, <CODEX_HOME>/remote-coding-<host>-<hash>.config.toml, and
+ * returns its name for `codex -p`. It trusts the mirror, the harness's own directory, so Codex does not ask, and turns
+ * on the plugins copied from the remote host. A profile is the one place this can go for a session: `-c` cannot name
+ * a project whose path has a dot in it. config.toml is never written.
  */
-function writeProfile(r: Remote, mirror: string, ids: string[]): string | undefined {
+function writeProfile(r: Remote, mirror: string, ids: string[]): string {
   const name = `remote-coding-${r.host.replace(/[^\w-]/g, "-")}-${createHash("sha256").update(mirror).digest("hex").slice(0, 8)}`;
-  const file = join(codexHome(), `${name}.config.toml`);
-  if (!ids.length) {
-    rmSync(file, { force: true });
-    return undefined;
-  }
   const body = [
-    `# Written by codex-remote for ${r.host}:${r.root} on each start. Turns on the plugins copied from that host.`,
+    `# Written by codex-remote for ${r.host}:${r.root} on each start: trusts its mirror and turns on the plugins copied`,
+    "# from that host.",
+    "",
+    // Codex keys projects by the native path: backslashes on Windows.
+    `[projects.${toml(resolve(mirror))}]`,
+    'trust_level = "trusted"',
     ...ids.flatMap((id) => ["", `[plugins.${toml(id)}]`, "enabled = true"]),
   ];
   mkdirSync(codexHome(), { recursive: true });
-  writeFileSync(file, `${body.join("\n")}\n`);
+  writeFileSync(join(codexHome(), `${name}.config.toml`), `${body.join("\n")}\n`);
   return name;
 }
 
@@ -246,15 +247,29 @@ export function codexArgs(
   servers: Record<string, unknown>,
   prompt: string,
   extra: string[] = [],
-  { profile, agents = [] }: { profile?: string; agents?: CodexAgent[] } = {},
+  {
+    profile,
+    agents = [],
+    yolo = false,
+    print,
+  }: { profile?: string; agents?: CodexAgent[]; yolo?: boolean; print?: string } = {},
 ): string[] {
+  // --print runs one turn with codex exec, after any exec options the user gave.
+  const given =
+    print === undefined
+      ? extra
+      : extra[0] === "exec" || extra[0] === "e"
+        ? [...extra, print]
+        : ["exec", ...extra, print];
   // codex exec refuses a directory outside a git repository unless told otherwise; the mirror is one.
-  const sub = extra[0] === "exec" || extra[0] === "e";
+  const sub = given[0] === "exec" || given[0] === "e";
   const rest =
-    sub && !extra.includes("--skip-git-repo-check") ? [extra[0], "--skip-git-repo-check", ...extra.slice(1)] : extra;
+    sub && !given.includes("--skip-git-repo-check") ? [given[0], "--skip-git-repo-check", ...given.slice(1)] : given;
   return [
     // The profile turns on the plugins copied from the remote host, unless the user chose a profile of their own.
     ...(profile && !hasProfile(extra) ? ["-p", profile] : []),
+    // --yolo: no approval prompts, and the mirrored hooks run without Codex's per-hook trust.
+    ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"] : []),
     // view_image would show local files, and the mirror holds none; remote images come through mcp__fs__read_media_file.
     ...["--disable", "shell_tool", "--disable", "view_image"],
     ...["-c", `developer_instructions=${toml(prompt)}`],

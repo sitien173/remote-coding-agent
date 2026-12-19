@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { AGY_ALLOW, AGY_DENY, syncAgy } from "../src/agy.ts";
 import { codexArgs, codexHome, syncCodex, toml } from "../src/codex.ts";
+import { parseCommandLine } from "../src/launch.ts";
 import { setting } from "../src/remote.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
@@ -406,8 +407,11 @@ test("syncCodex copies the remote's enabled Codex plugins under its own marketpl
   } finally {
     writeFileSync(env.CRH_FAKE_CODEX_LIST, JSON.stringify({ installed: [] }));
   }
-  const { profile } = await syncCodex({ host: "fake", root });
-  assert.equal(profile, undefined, "no plugins, no profile");
+  const last = await syncCodex({ host: "fake", root });
+  assert.ok(last.profile, "without plugins the profile still trusts the mirror");
+  const profileText = readFileSync(join(codexHome(), `${last.profile}.config.toml`), "utf8");
+  assert.ok(profileText.includes(`[projects.${toml(resolve(last.mirror))}]\ntrust_level = "trusted"`));
+  assert.ok(!profileText.includes("[plugins."));
 });
 
 test("syncCodex registers the remote's personal and project Codex agents as session roles", async () => {
@@ -436,4 +440,33 @@ test("syncCodex registers the remote's personal and project Codex agents as sess
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("parseCommandLine reads --yolo and --print before -- and passes the rest to the agent", () => {
+  const a = parseCommandLine(["--yolo", "-p", "do it", "h", "/r", "--", "--model", "x"], "usage", []);
+  assert.deepEqual(a, { host: "h", dir: "/r", syncOnly: false, extra: ["--model", "x"], yolo: true, print: "do it" });
+  const b = parseCommandLine(["sync", "h", "--print=hi"], "usage", []);
+  assert.deepEqual([b.syncOnly, b.host, b.print, b.yolo], [true, "h", "hi", false]);
+  // After --, the same words belong to the agent.
+  assert.deepEqual(parseCommandLine(["h", "--", "-p", "x", "--yolo"], "usage", []).extra, ["-p", "x", "--yolo"]);
+  process.env.REMOTE_CODING_YOLO = "1";
+  try {
+    assert.equal(parseCommandLine(["h"], "usage", []).yolo, true);
+  } finally {
+    delete process.env.REMOTE_CODING_YOLO;
+  }
+});
+
+test("codexArgs turns --yolo into Codex's bypass switches and --print into codex exec", () => {
+  const y = codexArgs({}, "p", ["-m", "x"], { yolo: true, print: "go" });
+  assert.ok(y.includes("--dangerously-bypass-approvals-and-sandbox"));
+  assert.ok(y.includes("--dangerously-bypass-hook-trust"));
+  assert.deepEqual(y.slice(-5), ["exec", "--skip-git-repo-check", "-m", "x", "go"]);
+  assert.deepEqual(codexArgs({}, "p", ["exec", "--json"], { print: "go" }).slice(-4), [
+    "exec",
+    "--skip-git-repo-check",
+    "--json",
+    "go",
+  ]);
+  assert.ok(!codexArgs({}, "p").includes("--dangerously-bypass-approvals-and-sandbox"));
 });

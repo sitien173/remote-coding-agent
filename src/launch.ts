@@ -12,16 +12,41 @@ export interface CommandLine {
   syncOnly: boolean;
   /** Arguments after --, passed to the agent unchanged. */
   extra: string[];
+  /** --yolo, or REMOTE_CODING_YOLO=1: the agent's own switches that skip every permission prompt. */
+  yolo: boolean;
+  /** --print <prompt>: one non-interactive turn with this prompt, then exit with the agent's exit code. */
+  print?: string;
 }
 
+/** The options all three commands take before --, for their usage text. */
+export const RUN_OPTIONS = `Options (before --):
+  --print <prompt>, -p <prompt>   run one prompt non-interactively and exit (claude -p, codex exec, agy -p)
+  --yolo                          skip every permission prompt, with the agent's own bypass switches; also
+                                  REMOTE_CODING_YOLO=1. Only for a remote host and project you trust.`;
+
 /**
- * Parses [sync] [ssh-host] [remote-dir] [-- agent-args...]. hostVars name the environment variables the host defaults
+ * Parses [sync] [--yolo] [--print <prompt>] [ssh-host] [remote-dir] [-- agent-args...]. hostVars name the environment variables the host defaults
  * to, first match wins. Prints usage and exits on --help or a missing host.
  */
 export function parseCommandLine(argv: string[], usage: string, hostVars: string[]): CommandLine {
   const dash = argv.indexOf("--");
-  const own = dash < 0 ? argv : argv.slice(0, dash);
+  const mine = dash < 0 ? argv : argv.slice(0, dash);
   const extra = dash < 0 ? [] : argv.slice(dash + 1);
+  let yolo = ["1", "true", "yes"].includes((process.env.REMOTE_CODING_YOLO ?? "").toLowerCase());
+  let print: string | undefined;
+  const own: string[] = [];
+  for (let i = 0; i < mine.length; i++) {
+    const a = mine[i];
+    if (a === "--yolo") yolo = true;
+    else if (a === "--print" || a === "-p") {
+      print = mine[++i];
+      if (print === undefined) {
+        console.error(`${a} needs a prompt\n\n${usage}`);
+        process.exit(2);
+      }
+    } else if (a.startsWith("--print=")) print = a.slice("--print=".length);
+    else own.push(a);
+  }
   const syncOnly = own[0] === "sync";
   const rest = syncOnly ? own.slice(1) : own;
   if (rest[0] === "-h" || rest[0] === "--help") {
@@ -42,7 +67,7 @@ export function parseCommandLine(argv: string[], usage: string, hostVars: string
     console.error(usage);
     process.exit(2);
   }
-  return { host, dir, syncOnly, extra };
+  return { host, dir, syncOnly, extra, yolo, print };
 }
 
 /** The absolute, symlink-free path of dir on host. */

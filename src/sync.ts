@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { fetchPlugin, isApproved, type Pending, revision, storePath } from "./plugin-store.ts";
@@ -185,6 +185,34 @@ export async function prepareHost(
   return { home: home.trim(), server: posix.join(home.trim(), name), claudeJson };
 }
 
+/**
+ * Marks dir as trusted in Claude Code's global config (~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR), as
+ * accepting the trust dialog there would, so the mirror opens without it and print mode gets its full settings. Only
+ * that one project entry changes; the file is replaced in one rename. Returns false when the file does not exist yet.
+ */
+export function trustClaudeProject(dir: string): boolean {
+  const file = join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json");
+  if (!existsSync(file)) return false;
+  const config = JSON.parse(readFileSync(file, "utf8")) as Json;
+  const projects = (config.projects ?? {}) as Record<string, Json>;
+  const slashed = resolve(dir).replaceAll("\\", "/");
+  // Claude Code has used both spellings of a Windows drive letter as a key.
+  const keys = [
+    ...new Set([
+      slashed,
+      slashed.replace(/^[A-Z]:/, (d) => d.toLowerCase()),
+      slashed.replace(/^[a-z]:/, (d) => d.toUpperCase()),
+    ]),
+  ];
+  if (keys.every((k) => projects[k]?.hasTrustDialogAccepted === true)) return true;
+  for (const k of keys) projects[k] = { ...projects[k], hasTrustDialogAccepted: true };
+  config.projects = projects;
+  const tmp = `${file}.remote-coding-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(config, null, 2));
+  renameSync(tmp, file);
+  return true;
+}
+
 /** Variables the local harness server needs to find the remote project again. */
 function localEnv(r: Remote, agent: Agent): Record<string, string> {
   const env: Record<string, string> = { REMOTE_CODING_HOST: r.host, REMOTE_CODING_ROOT: r.root };
@@ -230,7 +258,7 @@ export function harnessServers(r: Remote, home: string, server: string, agent: A
  * one, then writes the MCP config and flag settings for the session. Hooks and stdio MCP
  * servers, including those of installed plugins, are rewritten to run on the remote host.
  */
-export async function syncContext(r: Remote) {
+export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean } = {}) {
   const { mirror, mcpConfig, plugins, user, settings, status, instructions } = paths(r);
   const warnings = [await pull(r, CONTEXT, mirror)];
   for (const f of ["settings.json", "settings.local.json"]) rewriteHooks(r, join(mirror, ".claude", f));
@@ -282,6 +310,8 @@ export async function syncContext(r: Remote) {
   const fromRemote: { key: string; root: string; always: true }[] = [];
   const missing: string[] = [];
   const pending: Pending[] = [];
+  // With --yolo, plugins that wait for approval load for this session anyway; nothing is recorded as approved.
+  const unapproved: string[] = [];
   const failed: string[] = [];
   const otherVersion: string[] = [];
   // What happens to each plugin the settings name, for claude-remote plugins status.
@@ -320,11 +350,13 @@ export async function syncContext(r: Remote) {
     }
     const marketplace = state.marketplaces[p.key.slice(p.key.lastIndexOf("@") + 1)]?.source;
     const item = { key: p.key, revision: revision(p.remote), marketplace, host: r.host, scope: p.remote.scope };
-    if (!isApproved(item)) {
+    const approved = isApproved(item);
+    if (!approved && !yolo) {
       pending.push(item);
       row(`does not load: waits for approval (${item.revision})`);
       continue;
     }
+    if (!approved) unapproved.push(`${p.key} (${item.revision})`);
     const dest = storePath(p.key, item.revision);
     try {
       await fetchPlugin(r.host, p.remote, dest);
@@ -349,6 +381,9 @@ export async function syncContext(r: Remote) {
       ? `plugins enabled on ${r.host} that are not approved on this machine yet, so they do not load: ${pending.map((p) => `${p.key} (${p.revision})`).join(", ")}. Plugins run code here. Review and approve them with: claude-remote plugins trust ${r.host} ${r.root}`
       : "",
     failed.length ? `plugins that could not be copied from ${r.host}, so they do not load: ${failed.join("; ")}` : "",
+    unapproved.length
+      ? `--yolo: plugins from ${r.host} that no one approved load for this session and run code on this machine: ${unapproved.join(", ")}`
+      : "",
     otherVersion.length
       ? `plugins that load in this machine's version, because the one on ${r.host} is not in its plugin cache: ${otherVersion.join(", ")}`
       : "",
@@ -359,6 +394,8 @@ export async function syncContext(r: Remote) {
       {
         enabledPlugins,
         ...(outputStyle ? { outputStyle } : {}),
+        // --yolo starts Claude Code with --dangerously-skip-permissions; this skips its one-time warning dialog.
+        ...(yolo ? { skipDangerousModePermissionPrompt: true } : {}),
         ...(remoteUser.hooks ? { hooks: remoteUser.hooks } : {}),
       },
       null,
