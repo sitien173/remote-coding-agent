@@ -48,11 +48,6 @@ const USER_CONTEXT = [
 const MCP_ENTRY = resolve(import.meta.dirname, "mcp.ts");
 /** The bash MCP server, copied to the remote host and started there over one SSH session. */
 const REMOTE_SERVER = resolve(import.meta.dirname, "remote-server.mjs");
-/**
- * Plugins that clash with the harness: filetree draws the local folder, which here is only the context mirror, beside
- * the remote-status mod's Remote files pane. Plugins with language servers are off too (see syncContext).
- */
-const CONFLICTING_PLUGINS = ["filetree@claude-code-filetree"];
 /** File tools: the official filesystem MCP server, run on the remote host over one SSH session. */
 const FS_PACKAGE = "@modelcontextprotocol/server-filesystem@2.4.3";
 
@@ -297,7 +292,7 @@ export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean 
     {},
     ...layers.map((s) => s.enabledPlugins ?? {}),
     // Off in remote sessions, whatever the settings say.
-    Object.fromEntries([...CONFLICTING_PLUGINS, ...lsp].map((p) => [p, false])),
+    Object.fromEntries(lsp.map((p) => [p, false])),
   ) as Record<string, boolean>;
   // Where each enabled plugin's files come from: this machine's install, or the remote host's, copied into the store
   // once a person approved it. A plugin from the remote loads with --plugin-dir, as <name>@inline.
@@ -323,7 +318,7 @@ export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean 
       continue;
     }
     if (enabledPlugins[p.key] !== true) {
-      row(CONFLICTING_PLUGINS.includes(p.key) ? "off: clashes with the Remote files pane" : "off: language server");
+      row("off: language server");
       continue;
     }
     if (p.versionMismatch) otherVersion.push(p.key);

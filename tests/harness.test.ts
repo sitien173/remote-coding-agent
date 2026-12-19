@@ -292,7 +292,6 @@ test("syncContext runs plugin stdio servers remotely and forwards localhost HTTP
   writeFileSync(join(project, ".claude/settings.json"), JSON.stringify(projectSettings));
   const { pluginDirs, forwards, settings, notices } = await syncContext({ host: "fake", root: project });
   const flagged = JSON.parse(readFileSync(settings, "utf8")).enabledPlugins;
-  assert.equal(flagged["filetree@claude-code-filetree"], false);
   // Language servers would read the mirror, so LSP plugins are off.
   assert.equal(flagged["ts-lsp@m"], false);
   // Enabled remotely but installed only there: reported, and off, so Claude Code does not install it on the client.

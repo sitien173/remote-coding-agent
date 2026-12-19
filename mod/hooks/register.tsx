@@ -31,14 +31,14 @@ const COMMAND = "remote-context";
 const snapshot = atom({ plugin: "remote-status", key: "snapshot" } as const, NO_SNAPSHOT);
 const NO_ACTIVITY: Activity = { tones: {} };
 const activity = atom({ plugin: "remote-status", key: "activity" } as const, NO_ACTIVITY);
-/** How long a lit row stays lit. Longer than filetree's shimmer: a remote listing takes a round trip first. */
+/** How long a lit row stays lit. Long enough to see: a remote listing takes a round trip first. */
 const LIGHT_MS = 6000;
 /** The theme color of each tone: purple reads, orange writes, green commits. */
 const TONE: Record<Tone, string> = { read: "autoAccept", write: "claude", git: "success" };
 /** The modified time column needs this many columns; a narrower pane leaves it out. */
 const TIME_MIN_COLUMNS = 50;
 
-/** A modified time the way filetree's default date column writes it, on the local clock: 2026-11-04 15:40. */
+/** A modified time on the local clock: 2026-11-04 15:40. */
 export function stamp(ms: number): string {
   if (!ms) return "";
   const d = new Date(ms);
