@@ -15,6 +15,9 @@ node_modules
 .agent/
 .agents/
 .codex/
+# The demo project's agent files are part of the demo.
+!demo/project/.agents/
+!demo/project/.codex/
 .claude/
 .opencode/
 .zcode/

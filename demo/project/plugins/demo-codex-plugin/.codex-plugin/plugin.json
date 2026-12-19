@@ -1,0 +1,8 @@
+{
+  "name": "demo-codex-plugin",
+  "version": "1.0.0",
+  "description": "codex-remote demo: a plugin installed on the remote host",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json"
+}

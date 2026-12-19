@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Puts the claude-remote demo project on an SSH host, for the checklist in demo/project/DEMO.md.
+# Puts the demo project on an SSH host, for the checklists in demo/project/DEMO.md (claude-remote, codex-remote,
+# agy-remote). Where codex and agy are installed on the host, it also installs the demo's Codex and Antigravity plugins.
 #   demo/setup.sh [ssh-host] [dir]           dir is under the remote home; default projects/remote-coding-tool-cli-demo
-#   demo/setup.sh --reset [ssh-host] [dir]   removes the project, its -wt worktree and its tmux session
-# ssh-host defaults to $REMOTE_CODING_HOST, then $CLAUDE_REMOTE_HOST. Nothing outside dir and dir-wt is touched on the host.
+#   demo/setup.sh --reset [ssh-host] [dir]   removes the project, its -wt worktree, its tmux session and the demo plugins
+# ssh-host defaults to $REMOTE_CODING_HOST, then $CLAUDE_REMOTE_HOST. Outside dir and dir-wt, only the demo plugins'
+# entries are added on the host (codex: marketplace remote-coding-demo; agy: plugin demo-agy-global) and --reset removes them.
 set -euo pipefail
 reset=0
 if [ "${1:-}" = --reset ]; then
@@ -32,3 +34,5 @@ remote check
 tar -C "$here/project" -czf - . | ssh "$host" "cd ~/$dir && tar -xzf -"
 remote init
 echo "Start it: claude-remote $host ~/$dir"
+echo "      or: codex-remote $host ~/$dir"
+echo "      or: agy-remote $host ~/$dir"

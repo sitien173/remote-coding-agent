@@ -1,0 +1,19 @@
+{
+  "name": "remote-coding-demo",
+  "interface": {
+    "displayName": "remote-coding-tool-cli demo"
+  },
+  "plugins": [
+    {
+      "name": "demo-codex-plugin",
+      "source": {
+        "source": "local",
+        "path": "./plugins/demo-codex-plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

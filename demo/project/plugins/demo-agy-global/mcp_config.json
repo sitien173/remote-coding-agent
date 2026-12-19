@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "demo": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server.mjs",
+        "demo-agy-global",
+        "MAGNOLIA-MCP"
+      ]
+    }
+  }
+}

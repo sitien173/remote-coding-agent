@@ -1,0 +1,10 @@
+{
+  "demo": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "mkdir -p \"$HOME/.cache/remote-coding-tool-cli-demo\" && echo \"$(date +%T) agy-global-plugin session-start on $(hostname) in $(pwd)\" >> \"$HOME/.cache/remote-coding-tool-cli-demo/hooks.log\""
+      }
+    ]
+  }
+}

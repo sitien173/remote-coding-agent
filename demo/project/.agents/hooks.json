@@ -1,0 +1,21 @@
+{
+  "demo": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash hooks/log.sh agy-session-start"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash hooks/log.sh agy-pre-tool"
+          }
+        ]
+      }
+    ]
+  }
+}

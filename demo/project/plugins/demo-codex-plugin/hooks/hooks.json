@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mkdir -p .demo && echo \"$(date +%T) codex-plugin session-start on $(hostname) PLUGIN_ROOT=$PLUGIN_ROOT\" >> .demo/hooks.log"
+          }
+        ]
+      }
+    ]
+  }
+}
