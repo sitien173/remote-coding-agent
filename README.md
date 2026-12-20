@@ -136,10 +136,12 @@ The pane also shows Claude's work. Files Claude reads light purple: through `mcp
 git clone <this repository>
 cd remote-coding-agent
 pnpm install
-pnpm link --global
+pnpm add -g link:.
 ```
 
-Node runs the TypeScript sources directly, so there is no build step. Node does not strip types from files under `node_modules`, so install from a clone with `pnpm link --global` or run `node src/main.ts`. A registry install does not work.
+Node runs the TypeScript sources directly, so there is no build step. Node does not strip types from files under `node_modules`, so install from a clone with `pnpm add -g link:.` (pnpm 11 has no `pnpm link --global` without a folder), or run `node src/main.ts`. A registry install does not work. The global `remote-coding-agent` runs the clone's sources, so a `git pull` updates it; `pnpm remove -g remote-coding-agent` uninstalls it.
+
+Installs from before the rename may have left `claude-remote`, `codex-remote` and `agy-remote` in pnpm's global bin folder (`pnpm bin -g`), with `.CMD` and `.ps1` copies on Windows. pnpm does not track them, so delete them by hand.
 
 ## Usage
 
@@ -282,7 +284,7 @@ npm version 0.2.0 -m "Release %s"   # bumps package.json, commits and tags v0.2.
 git push --follow-tags
 ```
 
-A release archive installs like a clone: extract it, then `pnpm install` and `pnpm link --global` in that folder.
+A release archive installs like a clone: extract it, then `pnpm install` and `pnpm add -g link:.` in that folder.
 
 ## License
 
