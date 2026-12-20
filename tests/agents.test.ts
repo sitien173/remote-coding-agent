@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { AGY_ALLOW, AGY_DENY, syncAgy } from "../src/agy.ts";
 import { codexArgs, codexHome, syncCodex, toml } from "../src/codex.ts";
-import { parseCommandLine } from "../src/launch.ts";
+import { parseCommandLine, splitProvider } from "../src/launch.ts";
 import { setting } from "../src/remote.ts";
 
 const fwd = (p: string) => p.replaceAll("\\", "/");
@@ -477,4 +477,45 @@ test("codexArgs turns --yolo into Codex's bypass switches and --print into codex
     "go",
   ]);
   assert.ok(!codexArgs({}, "p").includes("--dangerously-bypass-approvals-and-sandbox"));
+});
+
+test("splitProvider takes --provider out of the arguments before --, and defaults to claude", (t) => {
+  const saved = process.env.REMOTE_CODING_PROVIDER;
+  delete process.env.REMOTE_CODING_PROVIDER;
+  t.after(() => {
+    if (saved === undefined) delete process.env.REMOTE_CODING_PROVIDER;
+    else process.env.REMOTE_CODING_PROVIDER = saved;
+  });
+  assert.deepEqual(splitProvider(["h", "/r"]), { provider: "claude", argv: ["h", "/r"] });
+  assert.deepEqual(splitProvider(["--yolo", "--provider", "codex", "h", "--", "--provider", "x"]), {
+    provider: "codex",
+    argv: ["--yolo", "h", "--", "--provider", "x"],
+  });
+  assert.deepEqual(splitProvider(["sync", "--provider=agy", "h"]), { provider: "agy", argv: ["sync", "h"] });
+  process.env.REMOTE_CODING_PROVIDER = "agy";
+  assert.equal(splitProvider(["h"]).provider, "agy");
+  assert.equal(splitProvider(["--provider", "claude", "h"]).provider, "claude");
+  assert.throws(
+    () => splitProvider(["--provider", "gpt", "h"]),
+    /unknown provider "gpt"; use one of claude, codex, agy/,
+  );
+  assert.throws(() => splitProvider(["--provider"]), /--provider needs one of/);
+});
+
+test("remote-coding-agent shows one usage for every provider and refuses bad providers", () => {
+  const main = join(import.meta.dirname, "..", "src", "main.ts");
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [main, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, REMOTE_CODING_PROVIDER: "" },
+    });
+  const help = run("--provider", "codex", "--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /remote-coding-agent \[--provider claude\|codex\|agy\]/);
+  const bad = run("--provider", "gpt");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /unknown provider "gpt"/);
+  const plugins = run("--provider", "agy", "plugins", "status", "h", "/r");
+  assert.equal(plugins.status, 2);
+  assert.match(plugins.stderr, /plugins is for --provider claude only/);
 });

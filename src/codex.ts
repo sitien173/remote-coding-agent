@@ -162,7 +162,7 @@ async function copyCodexPlugins(r: Remote, plugins: CodexPlugin[]) {
 function writeProfile(r: Remote, mirror: string, ids: string[]): string {
   const name = `remote-coding-${r.host.replace(/[^\w-]/g, "-")}-${createHash("sha256").update(mirror).digest("hex").slice(0, 8)}`;
   const body = [
-    `# Written by codex-remote for ${r.host}:${r.root} on each start: trusts its mirror and turns on the plugins copied`,
+    `# Written by remote-coding-agent --provider codex for ${r.host}:${r.root} on each start: trusts its mirror and turns on the plugins copied`,
     "# from that host.",
     "",
     // Codex keys projects by the native path: backslashes on Windows.
@@ -195,7 +195,7 @@ export async function syncCodex(r: Remote) {
     ...(skipped.length ? [`Codex agents left out:\n  ${skipped.join("\n  ")}`] : []),
   ];
   const h = harnessServers(r, home, server, "codex");
-  // The harness's own tools need no approval prompt, as claude-remote does for mcp__remote and mcp__fs.
+  // The harness's own tools need no approval prompt, as remote-coding-agent does for mcp__remote and mcp__fs.
   const approve = { default_tools_approval_mode: "approve" };
   const servers: Record<string, Record<string, unknown>> = {
     // bash's own limit is 60 minutes; the per-call timeout sits above it so Codex does not abort first.

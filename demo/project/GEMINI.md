@@ -1,4 +1,4 @@
-# agy-remote demo project
+# remote-coding-agent --provider agy demo project
 
 Gemini codeword: LILAC.
 

@@ -524,7 +524,7 @@ test("syncContext loads approved plugins from the remote host's cache and holds 
   const first = await syncContext({ host: "fake", root: project });
   assert.deepEqual(first.pending.map((p) => p.key).sort(), keys);
   assert.deepEqual(first.pending[0].marketplace, { source: "github", repo: "o/r" });
-  assert.match(first.notices.join("\n"), /claude-remote plugins trust fake /);
+  assert.match(first.notices.join("\n"), /remote-coding-agent plugins trust fake /);
   assert.deepEqual(
     keys.map((k) => flagsOf(first)[k]),
     [false, false, false],

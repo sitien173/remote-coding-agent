@@ -1,24 +1,11 @@
-#!/usr/bin/env node
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { launchAgent, parseCommandLine, RUN_OPTIONS, resolveRoot } from "./launch.ts";
+import { launchAgent, NAME, parseCommandLine, resolveRoot } from "./launch.ts";
 import { approve, removeInstalls, staleMirrorInstalls } from "./plugin-store.ts";
 import { setting } from "./remote.ts";
 import { watchStatus } from "./status.ts";
 import { syncContext, trustClaudeProject } from "./sync.ts";
-
-const USAGE = `Usage:
-  claude-remote [options] [ssh-host] [remote-dir] [-- claude-args...]   start Claude Code on a remote project
-  claude-remote sync [ssh-host] [remote-dir]                  refresh the local context mirror
-  claude-remote plugins status [ssh-host] [remote-dir]        show which plugins load in a session, and why
-  claude-remote plugins trust [ssh-host] [remote-dir]         review and approve the remote host's plugins
-  claude-remote plugins prune                                 remove install records of mirrors that are gone
-
-ssh-host is a Host from ~/.ssh/config. It defaults to $REMOTE_CODING_HOST.
-remote-dir starts with /, ~ or . and defaults to the remote home directory.
-
-${RUN_OPTIONS}`;
 
 /** The remote-status mod: the remote branch, worktree and tmux windows above the prompt. */
 const STATUS_MOD = resolve(import.meta.dirname, "../mod");
@@ -96,12 +83,12 @@ const LAYER_NAMES: Record<string, (host: string) => string> = {
 };
 
 /**
- * claude-remote plugins status | trust | prune.
+ * remote-coding-agent plugins status | trust | prune, for Claude Code sessions.
  * status: each plugin the settings name, which settings turned it on or off, and whether it loads and from where.
  * trust: asks about each plugin from the remote host that no one approved on this machine yet.
  * prune: removes Claude Code's install records for mirrors that no longer exist, after asking.
  */
-async function pluginsCommand(argv: string[]): Promise<never> {
+async function pluginsCommand(argv: string[], usage: string): Promise<never> {
   const [sub, ...rest] = argv;
   try {
     if (sub === "prune") {
@@ -112,7 +99,7 @@ async function pluginsCommand(argv: string[]): Promise<never> {
       }
       for (const s of stale) console.log(`${s.key}  ${s.scope} scope  ${s.projectPath}  (${s.reason})`);
       if (!process.stdin.isTTY) {
-        console.error("claude-remote: run this in a terminal to remove them.");
+        console.error(`${NAME}: run this in a terminal to remove them.`);
         process.exit(1);
       }
       const ok = await confirm(
@@ -123,10 +110,10 @@ async function pluginsCommand(argv: string[]): Promise<never> {
       process.exit(0);
     }
     if (sub !== "status" && sub !== "trust") {
-      console.error(USAGE);
+      console.error(usage);
       process.exit(2);
     }
-    const { host, dir } = parseCommandLine(rest, USAGE, HOST_VARS);
+    const { host, dir } = parseCommandLine(rest, usage, HOST_VARS);
     const root = await resolveRoot(host, dir);
     const { pending, notices, pluginReport } = await syncContext({ host, root });
 
@@ -135,11 +122,11 @@ async function pluginsCommand(argv: string[]): Promise<never> {
       const rows = pluginReport.map((p) => [p.key, LAYER_NAMES[p.layer]?.(host) ?? p.layer, p.status]);
       const width = (i: number) => Math.max(...rows.map((r) => r[i].length), 0);
       for (const r of rows) console.log(`${r[0].padEnd(width(0))}  ${r[1].padEnd(width(1))}  ${r[2]}`);
-      if (pending.length) console.log(`\nApprove waiting plugins with: claude-remote plugins trust ${host} ${root}`);
+      if (pending.length) console.log(`\nApprove waiting plugins with: ${NAME} plugins trust ${host} ${root}`);
       process.exit(0);
     }
 
-    for (const notice of notices.filter((n) => !n.includes("plugins trust"))) console.error(`claude-remote: ${notice}`);
+    for (const notice of notices.filter((n) => !n.includes("plugins trust"))) console.error(`${NAME}: ${notice}`);
     if (!pending.length) {
       console.log(`No plugins from ${host}:${root} wait for approval.`);
       process.exit(0);
@@ -148,7 +135,7 @@ async function pluginsCommand(argv: string[]): Promise<never> {
       `${p.key}\n  revision:    ${p.revision}\n  from:        ${host}, ${p.scope} scope\n  marketplace: ${JSON.stringify(p.marketplace ?? "unknown")}`;
     if (!process.stdin.isTTY) {
       console.log(pending.map(describe).join("\n"));
-      console.error("claude-remote: run this in a terminal to approve them.");
+      console.error(`${NAME}: run this in a terminal to approve them.`);
       process.exit(1);
     }
     const approved = [];
@@ -158,61 +145,63 @@ async function pluginsCommand(argv: string[]): Promise<never> {
     }
     approve(approved);
     console.log(
-      `\nApproved ${approved.length} of ${pending.length}. Approved plugins load in the next claude-remote session.`,
+      `\nApproved ${approved.length} of ${pending.length}. Approved plugins load in the next ${NAME} session.`,
     );
     process.exit(0);
   } catch (e) {
-    console.error(`claude-remote: ${(e as Error).message}`);
+    console.error(`${NAME}: ${(e as Error).message}`);
     process.exit(1);
   }
 }
 
-if (process.argv[2] === "plugins") await pluginsCommand(process.argv.slice(3));
+/** remote-coding-agent --provider claude: Claude Code on a remote project, or its sync and plugins subcommands. */
+export async function runClaude(argv: string[], usage: string): Promise<void> {
+  if (argv[0] === "plugins") await pluginsCommand(argv.slice(1), usage);
+  const { host, dir, syncOnly, extra, yolo, print } = parseCommandLine(argv, usage, HOST_VARS);
 
-const { host, dir, syncOnly, extra, yolo, print } = parseCommandLine(process.argv.slice(2), USAGE, HOST_VARS);
-
-try {
-  const root = await resolveRoot(host, dir);
-  const synced = await syncContext({ host, root }, { yolo });
-  const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = synced;
-  if (warnings) console.error(`claude-remote: sync skipped some files:\n${warnings}`);
-  for (const notice of synced.notices) console.error(`claude-remote: ${notice}`);
-  if (syncOnly) {
-    console.log(`Synced ${host}:${root} into ${mirror}`);
-    process.exit(0);
+  try {
+    const root = await resolveRoot(host, dir);
+    const synced = await syncContext({ host, root }, { yolo });
+    const { mirror, mcpConfig, settings, status, home, userDir, warnings, pluginDirs, forwards } = synced;
+    if (warnings) console.error(`${NAME}: sync skipped some files:\n${warnings}`);
+    for (const notice of synced.notices) console.error(`${NAME}: ${notice}`);
+    if (syncOnly) {
+      console.log(`Synced ${host}:${root} into ${mirror}`);
+      process.exit(0);
+    }
+    // The session's snapshot of the remote instruction files: Claude Code loads it as CLAUDE.md, and only /remote-context
+    // changes it, taking effect at the next /compact or /clear.
+    mkdirSync(synced.instructionsDir, { recursive: true });
+    writeFileSync(join(synced.instructionsDir, "CLAUDE.md"), synced.instructions);
+    const args = [
+      ...["--mcp-config", mcpConfig],
+      ...["--disallowedTools", LOCAL_TOOLS.join(",")],
+      ...["--allowedTools", "mcp__remote,mcp__fs,mcp__harness"],
+      ...["--settings", settings],
+      ...(userDir ? ["--add-dir", userDir] : []),
+      ...["--add-dir", synced.instructionsDir],
+      ...["--append-system-prompt", prompt(host, root, mirror, home, userDir)],
+      ...[STATUS_MOD, ...pluginDirs].flatMap((d) => ["--plugin-dir", d]),
+      ...(yolo ? ["--dangerously-skip-permissions"] : []),
+      ...extra,
+      ...(print === undefined ? [] : ["-p", print]),
+    ];
+    // The mirror and the directories added with --add-dir are the harness's own: trusted without the dialog, in print
+    // mode too.
+    trustClaudeProject(mirror, ...(userDir ? [userDir] : []), synced.instructionsDir);
+    await launchAgent({
+      name: NAME,
+      command: setting("CLAUDE") ?? "claude",
+      args,
+      cwd: mirror,
+      host,
+      forwards,
+      env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
+      // The status row only shows in an interactive session.
+      helpers: print === undefined ? [watchStatus(host, root, home, status)] : [],
+    });
+  } catch (e) {
+    console.error(`${NAME}: ${(e as Error).message}`);
+    process.exit(1);
   }
-  // The session's snapshot of the remote instruction files: Claude Code loads it as CLAUDE.md, and only /remote-context
-  // changes it, taking effect at the next /compact or /clear.
-  mkdirSync(synced.instructionsDir, { recursive: true });
-  writeFileSync(join(synced.instructionsDir, "CLAUDE.md"), synced.instructions);
-  const args = [
-    ...["--mcp-config", mcpConfig],
-    ...["--disallowedTools", LOCAL_TOOLS.join(",")],
-    ...["--allowedTools", "mcp__remote,mcp__fs,mcp__harness"],
-    ...["--settings", settings],
-    ...(userDir ? ["--add-dir", userDir] : []),
-    ...["--add-dir", synced.instructionsDir],
-    ...["--append-system-prompt", prompt(host, root, mirror, home, userDir)],
-    ...[STATUS_MOD, ...pluginDirs].flatMap((d) => ["--plugin-dir", d]),
-    ...(yolo ? ["--dangerously-skip-permissions"] : []),
-    ...extra,
-    ...(print === undefined ? [] : ["-p", print]),
-  ];
-  // The mirror and the directories added with --add-dir are the harness's own: trusted without the dialog, in print
-  // mode too.
-  trustClaudeProject(mirror, ...(userDir ? [userDir] : []), synced.instructionsDir);
-  await launchAgent({
-    name: "claude-remote",
-    command: setting("CLAUDE") ?? "claude",
-    args,
-    cwd: mirror,
-    host,
-    forwards,
-    env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
-    // The status row only shows in an interactive session.
-    helpers: print === undefined ? [watchStatus(host, root, home, status)] : [],
-  });
-} catch (e) {
-  console.error(`claude-remote: ${(e as Error).message}`);
-  process.exit(1);
 }

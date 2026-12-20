@@ -1,6 +1,6 @@
-// The remote-status mod for claude-remote sessions:
+// The remote-status mod for remote-coding-agent sessions:
 // - a row above the prompt with the remote host, path, git branch, worktree and tmux windows, from the
-//   <mirror>.status.json that claude-remote keeps current over one SSH connection;
+//   <mirror>.status.json that remote-coding-agent keeps current over one SSH connection;
 // - a "Remote files" pane with the remote project's file tree, git status and changed line counts, listed through
 //   mcp__remote__bash, which runs on the remote host over the session's open connection. Files Claude reads, writes
 //   and commits light up there, folders open to show them, and the git and gh commands Claude runs show at the bottom;
@@ -8,7 +8,7 @@
 //   to the remote host unless the remote file changed since (then the next save overwrites it);
 // - /remote-context, which rewrites the CLAUDE.md snapshot of the remote instruction files that Claude Code loads, so
 //   an edit reaches Claude only when the person asks (from the next /compact or /clear).
-// The session's working directory is the mirror, so a session without that file is not a claude-remote one.
+// The session's working directory is the mirror, so a session without that file is not a remote-coding-agent one.
 import type { EngineInterface, Register, RenderNode } from "claude-code";
 import { atom, read, update } from "claude-code";
 import type { Activity, Entry, RemoteFile, RemoteStatus, Snapshot, Tree } from "../types";
@@ -459,7 +459,7 @@ async function afterBash(
 
 /**
  * Takes a new snapshot of the remote instruction files through mcp__remote__context and writes it over the CLAUDE.md
- * that claude-remote wrote at launch. Claude Code reads it at the next /compact or /clear; nothing else changes it, so
+ * that remote-coding-agent wrote at launch. Claude Code reads it at the next /compact or /clear; nothing else changes it, so
  * the person decides when Claude sees an edit.
  */
 async function loadContext($: EngineInterface, file: string, dirs?: string[]): Promise<Snapshot> {
@@ -484,7 +484,7 @@ async function loadContext($: EngineInterface, file: string, dirs?: string[]): P
 
 export const register: Register = (on) => {
   let isRemote = false;
-  /** The CLAUDE.md snapshot claude-remote keeps beside the mirror, loaded through --add-dir. */
+  /** The CLAUDE.md snapshot remote-coding-agent keeps beside the mirror, loaded through --add-dir. */
   let snapshotFile = "";
   /** The local context mirror, the session's working directory: a path under it stands for the remote root. */
   let mirror = "";
@@ -499,7 +499,7 @@ export const register: Register = (on) => {
       try {
         text = await $.fs.read(file);
       } catch {
-        return; // not a claude-remote session, or the watcher has not written yet
+        return; // not a remote-coding-agent session, or the watcher has not written yet
       }
       if (isRemote) {
         const t = await read($, tree);
@@ -513,7 +513,7 @@ export const register: Register = (on) => {
         const parsed = JSON.parse(text) as RemoteStatus;
         const before = await read($, status);
         await update($, status, () => parsed);
-        // claude-remote took the snapshot just before the session started: it matches the first checksum.
+        // remote-coding-agent took the snapshot just before the session started: it matches the first checksum.
         if (isFirst) await update($, snapshot, (s) => (s.isLoaded ? s : { ...s, ctx: parsed.ctx, isLoaded: true }));
         // The branch or the number of changes moved: the tree's git marks are stale.
         if (!isFirst && (before?.branch !== parsed.branch || before?.dirty !== parsed.dirty)) void refresh($);

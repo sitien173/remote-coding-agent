@@ -102,7 +102,7 @@ const LIMIT = 3_600_000;
 
 /**
  * The agents the harness drives. They differ in how they name MCP tools, which instruction files they load and where
- * their MCP servers are configured. claude-remote passes no agent, so claude is the default.
+ * their MCP servers are configured. remote-coding-agent passes no agent, so claude is the default.
  * @typedef {"claude" | "codex" | "agy"} Agent
  * @type {Record<Agent, { label: string, bash: string, fs: string, refresh: string, doc: string }>}
  */
@@ -660,7 +660,7 @@ function codexPlugins(root) {
 }
 
 /**
- * The personal Codex agents on this host, <CODEX_HOME>/agents/*.toml, with their text: codex-remote registers them for
+ * The personal Codex agents on this host, <CODEX_HOME>/agents/*.toml, with their text: remote-coding-agent --provider codex registers them for
  * the session next to the project's.
  * @returns {{ file: string, text: string }[]}
  */

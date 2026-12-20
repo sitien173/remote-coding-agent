@@ -135,7 +135,7 @@ function remoteMcpServers(r: Remote, file: string): Record<string, Json> {
   return servers;
 }
 
-/** One plugin in claude-remote plugins status: the settings layer that decided, where its files come from, what happens. */
+/** One plugin in remote-coding-agent plugins status: the settings layer that decided, where its files come from, what happens. */
 export interface PluginReportRow {
   key: string;
   layer: string;
@@ -149,11 +149,11 @@ export type ClaudeJsonServers = {
   instructions?: string;
   /** Claude Code's marketplaces and installs on the remote host; absent for other agents. */
   plugins?: PluginState;
-  /** Antigravity's global and workspace plugins on the remote host, for agy-remote. */
+  /** Antigravity's global and workspace plugins on the remote host, for remote-coding-agent --provider agy. */
   agyPlugins?: AgyPlugin[];
-  /** Codex's enabled plugins on the remote host, with their cache folders, for codex-remote. */
+  /** Codex's enabled plugins on the remote host, with their cache folders, for remote-coding-agent --provider codex. */
   codexPlugins?: CodexPlugin[];
-  /** Codex's personal agents on the remote host (<CODEX_HOME>/agents/*.toml), for codex-remote. */
+  /** Codex's personal agents on the remote host (<CODEX_HOME>/agents/*.toml), for remote-coding-agent --provider codex. */
   codexAgents?: { file: string; text: string }[];
 };
 
@@ -314,7 +314,7 @@ export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean 
   const unapproved: string[] = [];
   const failed: string[] = [];
   const otherVersion: string[] = [];
-  // What happens to each plugin the settings name, for claude-remote plugins status.
+  // What happens to each plugin the settings name, for remote-coding-agent plugins status.
   const report: PluginReportRow[] = [];
   for (const p of resolved) {
     const row = (status: string) => report.push({ key: p.key, layer: p.layer, source: p.source, status });
@@ -378,7 +378,7 @@ export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean 
       ? `plugins enabled on ${r.host} that neither this machine nor ${r.host} has installed, so they do not load: ${missing.join(", ")}. Install one with: claude plugin install <plugin>@<marketplace> (add its marketplace first with /plugin marketplace add).`
       : "",
     pending.length
-      ? `plugins enabled on ${r.host} that are not approved on this machine yet, so they do not load: ${pending.map((p) => `${p.key} (${p.revision})`).join(", ")}. Plugins run code here. Review and approve them with: claude-remote plugins trust ${r.host} ${r.root}`
+      ? `plugins enabled on ${r.host} that are not approved on this machine yet, so they do not load: ${pending.map((p) => `${p.key} (${p.revision})`).join(", ")}. Plugins run code here. Review and approve them with: remote-coding-agent plugins trust ${r.host} ${r.root}`
       : "",
     failed.length ? `plugins that could not be copied from ${r.host}, so they do not load: ${failed.join("; ")}` : "",
     unapproved.length
@@ -471,9 +471,9 @@ export async function syncContext(r: Remote, { yolo = false }: { yolo?: boolean 
     instructions: claudeJson.instructions ?? "",
     warnings: warnings.filter(Boolean).join("\n"),
     notices,
-    /** Plugins from the remote host that wait for approval: claude-remote plugins trust. */
+    /** Plugins from the remote host that wait for approval: remote-coding-agent plugins trust. */
     pending,
-    /** Every plugin the settings name and what happens to it: claude-remote plugins status. */
+    /** Every plugin the settings name and what happens to it: remote-coding-agent plugins status. */
     pluginReport: report,
     /** The remote host's marketplaces and plugin installs for this project, for the plugin sync (docs/plugin-sync.md). */
     remotePluginState: claudeJson.plugins ?? { marketplaces: {}, installs: {} },

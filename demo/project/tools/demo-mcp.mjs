@@ -1,4 +1,4 @@
-// A dependency-free stdio MCP server with one tool, demo_echo. claude-remote starts it over SSH on the remote host.
+// A dependency-free stdio MCP server with one tool, demo_echo. remote-coding-agent starts it over SSH on the remote host.
 import { hostname } from "node:os";
 import { createInterface } from "node:readline";
 

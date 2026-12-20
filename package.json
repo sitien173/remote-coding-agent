@@ -9,9 +9,7 @@
     "node": ">=22.18"
   },
   "bin": {
-    "claude-remote": "src/cli.ts",
-    "codex-remote": "src/codex-cli.ts",
-    "agy-remote": "src/agy-cli.ts"
+    "remote-coding-agent": "src/main.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

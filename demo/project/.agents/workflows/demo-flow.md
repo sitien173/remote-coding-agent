@@ -1,5 +1,5 @@
 ---
-description: Demo workflow for agy-remote
+description: Demo workflow for remote-coding-agent --provider agy
 ---
 
 Workflow codeword: DAISY.

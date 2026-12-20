@@ -1,11 +1,11 @@
 # Plugin and marketplace sync across scopes
 
 Status: design. Phase 0 tests done on 2026-12-19 with Claude Code 2.1.353 on a Windows client. Claude Code first;
-`codex-remote` and `agy-remote` come later.
+`--provider codex` and `--provider agy` come later.
 
 ## Goal
 
-A `claude-remote` session loads the plugins the remote host turns on at each of Claude Code's three scopes (user,
+A `remote-coding-agent` session loads the plugins the remote host turns on at each of Claude Code's three scopes (user,
 project, local), from the marketplaces the remote host knows, without writing anything into the client's own
 `~/.claude`. Plain `claude` sessions on the client must not change because a remote session ran.
 
@@ -90,14 +90,14 @@ who can edit a remote repository's `.claude/settings.json` could choose code tha
    for this project. Same SSH round trip as today.
 3. **Resolve.** Done 2026-12-19: `resolvePlugins()` in `src/plugin-sync.ts`, tests in `tests/plugin-sync.test.ts`. A pure function `resolvePlugins(layers, clientInstalls, remoteInstalls)` that returns, per plugin,
    the winning scope and the file source (client, remote cache, missing). Unit tested.
-4. **Copy files.** Done 2026-12-19: `src/plugin-store.ts` (store, approvals), `claude-remote plugins trust`. Plugins
+4. **Copy files.** Done 2026-12-19: `src/plugin-store.ts` (store, approvals), `remote-coding-agent plugins trust`. Plugins
    whose installs cannot be compared (no commit or version on either side) load from the client. Fill the store from the remote cache, skipping what is already there; apply the trust check.
    `installedPlugins()` takes the extra roots so `remotePlugins()` handles them as it does installed plugins.
-5. **Housekeeping.** Done 2026-12-19: `claude-remote plugins status|prune`. Copies in the store that no approval or
-   session uses are not removed yet. `claude-remote plugins <host> <dir>`: a per-scope table of what loads and why, and removal of
+5. **Housekeeping.** Done 2026-12-19: `remote-coding-agent plugins status|prune`. Copies in the store that no approval or
+   session uses are not removed yet. `remote-coding-agent plugins <host> <dir>`: a per-scope table of what loads and why, and removal of
    install entries whose `projectPath` is a mirror that no longer exists.
-6. **Later.** Write-back of `/plugin` changes made in a session to the remote settings; adapters for `codex-remote`
-   and `agy-remote` once their plugin models are checked.
+6. **Later.** Write-back of `/plugin` changes made in a session to the remote settings; adapters for `--provider codex`
+   and `--provider agy` once their plugin models are checked.
 
 ## Open questions
 
@@ -168,7 +168,7 @@ The remote host stays the source of truth, read with its own CLI where it has on
 Costs and open points:
 
 - Codex writes: the cache folders and one profile file in `~/.codex`. `config.toml` stays untouched.
-- `codex-remote -- -p <yours>` would clash with the harness's profile: Codex takes one `-p`.
+- `remote-coding-agent --provider codex -- -p <yours>` would clash with the harness's profile: Codex takes one `-p`.
 - Antigravity plugin MCP servers need a test with a signed-in client.
 
 ### Antigravity: done 2026-12-19

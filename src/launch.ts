@@ -3,7 +3,37 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { q, run, sshArgv } from "./remote.ts";
 
-/** What claude-remote, codex-remote and agy-remote read from their command line. */
+/** The command's name, for usage and messages. */
+export const NAME = "remote-coding-agent";
+
+/** The agents remote-coding-agent drives, chosen with --provider. */
+export const PROVIDERS = ["claude", "codex", "agy"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/**
+ * Takes --provider <name> or --provider=<name> out of the arguments before --, so the rest parse as before. Without it,
+ * the provider is $REMOTE_CODING_PROVIDER, or else claude. Throws on a missing or unknown name.
+ */
+export function splitProvider(argv: string[]): { provider: Provider; argv: string[] } {
+  const dash = argv.indexOf("--");
+  const mine = dash < 0 ? argv : argv.slice(0, dash);
+  const rest: string[] = [];
+  let chosen = process.env.REMOTE_CODING_PROVIDER || undefined;
+  for (let i = 0; i < mine.length; i++) {
+    const a = mine[i];
+    if (a === "--provider") {
+      chosen = mine[++i];
+      if (chosen === undefined) throw new Error(`--provider needs one of ${PROVIDERS.join(", ")}`);
+    } else if (a.startsWith("--provider=")) chosen = a.slice("--provider=".length);
+    else rest.push(a);
+  }
+  const provider = chosen ?? "claude";
+  if (!(PROVIDERS as readonly string[]).includes(provider))
+    throw new Error(`unknown provider ${JSON.stringify(provider)}; use one of ${PROVIDERS.join(", ")}`);
+  return { provider: provider as Provider, argv: dash < 0 ? rest : [...rest, ...argv.slice(dash)] };
+}
+
+/** What remote-coding-agent reads from its command line, after --provider. */
 export interface CommandLine {
   host: string;
   /** The remote directory as typed, with a local home the shell expanded mapped back to ~. */
@@ -18,7 +48,7 @@ export interface CommandLine {
   print?: string;
 }
 
-/** The options all three commands take before --, for their usage text. */
+/** The options every provider takes before --, for the usage text. */
 export const RUN_OPTIONS = `Options (before --):
   --print <prompt>, -p <prompt>   run one prompt non-interactively and exit (claude -p, codex exec, agy -p)
   --yolo                          skip every permission prompt, with the agent's own bypass switches; also

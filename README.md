@@ -1,20 +1,22 @@
 # remote-coding-agent
 
-Run a local coding agent against a project on a remote machine over SSH. Three commands, one per agent:
+Run a local coding agent against a project on a remote machine over SSH. One command, `remote-coding-agent`, with `--provider` choosing the agent:
 
-| Command | Agent |
+| `--provider` | Agent |
 | --- | --- |
-| `claude-remote` | Claude Code |
-| `codex-remote` | OpenAI Codex; see [Codex and Antigravity](#codex-and-antigravity) |
-| `agy-remote` | Google Antigravity CLI; see [Codex and Antigravity](#codex-and-antigravity) |
+| `claude` (default) | Claude Code |
+| `codex` | OpenAI Codex; see [Codex and Antigravity](#codex-and-antigravity) |
+| `agy` | Google Antigravity CLI; see [Codex and Antigravity](#codex-and-antigravity) |
 
-Most of this README describes `claude-remote`; the other two share its SSH harness and remote tools.
+`--provider` goes anywhere before `--`. Without it, the provider is `$REMOTE_CODING_PROVIDER`, or else `claude`. Most of this README describes the Claude Code provider; the other two share its SSH harness and remote tools.
+
+Earlier versions had three commands. They map to the new one like this: `claude-remote …` is `remote-coding-agent …`, `codex-remote …` is `remote-coding-agent --provider codex …`, and `agy-remote …` is `remote-coding-agent --provider agy …`.
 
 Claude Code and your Claude login stay on the client. The remote machine needs no Claude install, no login and no credentials. It only needs to accept your existing SSH key.
 
 ## How it works
 
-`claude-remote [host] [dir]` does four things:
+For Claude Code, `remote-coding-agent [host] [dir]` does four things:
 
 1. Resolves `dir` on `host`. `host` is any `Host` from your `~/.ssh/config` and defaults to `$REMOTE_CODING_HOST`.
 2. Copies the project's Claude context into a local mirror under `~/.remote-coding-agent/`: `.mcp.json`, and from `.claude/` only `settings.json`, `settings.local.json`, `skills`, `agents`, `commands`, `output-styles` and `hooks`. History, caches, worktrees and credentials stay remote. Symlinks are followed, and broken ones are skipped with a warning. Instruction files are not mirrored; they go into a snapshot (see [Remote instructions](#remote-instructions)).
@@ -22,11 +24,11 @@ Claude Code and your Claude login stay on the client. The remote machine needs n
    - Every command hook in `.claude/settings.json` and `.claude/settings.local.json` runs over SSH in the remote project, with hook input on stdin and `CLAUDE_PROJECT_DIR` set to the remote path.
    - Every stdio server in `.mcp.json` starts over SSH in the remote project. HTTP and SSE servers keep their URL.
    - User-scope and local-scope MCP servers from the remote `~/.claude.json` load too, with Claude Code's precedence: local over the project's `.mcp.json` over user. A stdio server starts by name through `remote-server.mjs` on the remote host, which reads its command and env there and expands `${VAR}` with the remote environment, so neither reaches the client. HTTP and SSE servers keep their URL and headers; a `localhost` URL gets an SSH tunnel.
-   - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. A server that runs the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_PLUGIN_DATA}` runs on the remote host too when the remote has the same version of the plugin installed: the placeholders, and the `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` variables, point at the remote's install and data directory. When the remote does not have it, the server stays on the client and `claude-remote` names it at launch.
+   - For each installed plugin that is enabled in your user settings or the project settings, stdio MCP servers start over SSH in the remote project. The harness loads a rewritten copy of the plugin with `--plugin-dir`, which Claude Code uses in place of the installed one. A server that runs the plugin's own files through `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_PLUGIN_DATA}` runs on the remote host too when the remote has the same version of the plugin installed: the placeholders, and the `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` variables, point at the remote's install and data directory. When the remote does not have it, the server stays on the client and `remote-coding-agent` names it at launch.
    - Plugin HTTP MCP servers on `localhost` or `127.0.0.1` reach the same port on the remote host through an SSH tunnel that lives as long as the session, also when the URL comes from a plugin option (`${user_config.…}`): the value is read as Claude Code applies it in the mirror, from the user, project and local `pluginConfigs` under the id the plugin loads with (`<name>@inline` for a rewritten copy), or else the manifest's default.
    - Plugins load in Claude Code's scope order: client user, remote user, project, local. A plugin's files come from the client's install (user scope, or project or local scope in the mirror) when it has the remote's version, or the remote has none. Otherwise they are copied from the remote host's plugin cache into `~/.remote-coding-agent/plugins/<marketplace>/<plugin>/<commit>`, once per commit, and load with `--plugin-dir` as `<plugin>@inline`. Such a plugin has its own data directory and saved options, apart from an installed copy.
-   - A plugin from the remote host loads only after you approve it, because plugins run code on the client: `claude-remote` names the waiting plugins at launch, and `claude-remote plugins trust <host> <dir>` shows each one's commit, scope and marketplace source and asks. A new commit, or a marketplace of the same name from another source, asks again. Approvals are in `~/.remote-coding-agent/plugin-trust.json`.
-   - A plugin that the remote settings turn on, but that runs from neither the client's install nor an approved copy, is turned off for the session, because Claude Code would otherwise install it at the client's user scope without asking whenever the client knows its marketplace. `claude-remote` names the missing ones at launch.
+   - A plugin from the remote host loads only after you approve it, because plugins run code on the client: `remote-coding-agent` names the waiting plugins at launch, and `remote-coding-agent plugins trust <host> <dir>` shows each one's commit, scope and marketplace source and asks. A new commit, or a marketplace of the same name from another source, asks again. Approvals are in `~/.remote-coding-agent/plugin-trust.json`.
+   - A plugin that the remote settings turn on, but that runs from neither the client's install nor an approved copy, is turned off for the session, because Claude Code would otherwise install it at the client's user scope without asking whenever the client knows its marketplace. `remote-coding-agent` names the missing ones at launch.
    - Plugins with language servers (`lspServers` in `plugin.json`, or a `.lsp.json`) are turned off: they would run on the client against the mirror, which holds no code. Other plugins follow your settings.
 4. Starts `claude` in the mirror with:
    - a local stdio MCP server named `remote`, whose tools run over SSH;
@@ -62,14 +64,14 @@ Above the prompt, the `remote-status` mod in `mod/` shows the remote host and pa
 ⇄ ngosi:~/projects/refract  ⎇ main ↑1  ●2  worktree fix-ui  tmux refract: zsh,server
 ```
 
-`claude-remote` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.remote-coding-agent/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
+`remote-coding-agent` loads the mod with `--plugin-dir`, so plain `claude` sessions never see it, and your own status line stays as it is. One SSH connection for the session checks the remote every 5 seconds and writes `~/.remote-coding-agent/<mirror>.status.json`; the mod reads that file every 2 seconds. `offline` means that connection has ended. Mods need a Claude Code version that supports them; older versions ignore it. Test the mod with `claude plugin test mod`.
 
 ## Remote instructions
 
-At launch, `claude-remote` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.remote-coding-agent/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
+At launch, `remote-coding-agent` reads the instruction files on the remote host, as Claude Code would load them for the project, and writes them to one local snapshot, `~/.remote-coding-agent/<mirror>.instructions/CLAUDE.md`. Claude Code loads the snapshot with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Its header, ahead of the remote files, tells Claude that every tool, command, script and path those files name exists on the remote host only, to run them through `mcp__remote__bash` and the `mcp__fs__*` tools, and never on the local machine. Where a named tool is also an MCP server or tool in the session, Claude calls that instead of the command.
 
 ```text
-Launch   claude-remote <host> <dir>
+Launch   remote-coding-agent <host> <dir>
  cli.ts ──► syncContext
              ├─ pull: .claude/ skills, agents, commands, hooks,
              │        settings, .mcp.json          (SSH, tar → mirror)
@@ -116,7 +118,7 @@ Why a file and not a prompt hook: Claude Code's built-in security plugin skips a
 
 ## Remote files pane
 
-In `claude-remote` sessions the same mod opens a **Remote files** pane (or run `/files`) with the remote project's tree: folders first, git-ignored entries dimmed, `M`, `A`, `D` and `U` marks from `git status` with the lines added and deleted on each changed file, and `●` on folders with changes. The header shows the branch with commits ahead and behind and the number of changed files. Press a folder to expand or collapse it; the header has **Refresh** and **Collapse**. It lists through `mcp__remote__bash` over the session's open connection, one call for all expanded folders, and refreshes after each turn and when the branch or the number of changes moves. Those calls do not appear in the conversation. It is a small tree, not a file manager: there is no preview or search.
+In `remote-coding-agent` sessions the same mod opens a **Remote files** pane (or run `/files`) with the remote project's tree: folders first, git-ignored entries dimmed, `M`, `A`, `D` and `U` marks from `git status` with the lines added and deleted on each changed file, and `●` on folders with changes. The header shows the branch with commits ahead and behind and the number of changed files. Press a folder to expand or collapse it; the header has **Refresh** and **Collapse**. It lists through `mcp__remote__bash` over the session's open connection, one call for all expanded folders, and refreshes after each turn and when the branch or the number of changes moves. Those calls do not appear in the conversation. It is a small tree, not a file manager: there is no preview or search.
 
 Press a file to open it in a local app: the default app for its type, or the editor `REMOTE_CODING_EDITOR` names. The pane copies the file into `~/.remote-coding-agent/<mirror>.open/`, keeping its path, through `mcp__remote__bash` in chunks of 18 KB, and the row shows `opening…` meanwhile. When you save the copy, the mod notices within two seconds and writes it back over the remote file, keeping the file's mode, then lights it orange in the pane. It checks first that the remote file is still as it was copied. If it is not, because Claude or something else changed it, the save is not sent and a message says so: save again to overwrite the remote version, or press the file to copy the remote version, which keeps your edits beside it as `<file>.mine`. Files up to 3 MB open. Saves are watched until the session ends.
 
@@ -137,36 +139,36 @@ pnpm install
 pnpm link --global
 ```
 
-Node runs the TypeScript sources directly, so there is no build step. Node does not strip types from files under `node_modules`, so install from a clone with `pnpm link --global` or run `node src/cli.ts`. A registry install does not work.
+Node runs the TypeScript sources directly, so there is no build step. Node does not strip types from files under `node_modules`, so install from a clone with `pnpm link --global` or run `node src/main.ts`. A registry install does not work.
 
 ## Usage
 
 ```bash
-claude-remote devbox ~/projects/api              # interactive session
-claude-remote devbox ~/projects/api -- --model opus -c
-claude-remote devbox ~/projects/api -- -p "run the tests"
-claude-remote --print "run the tests" devbox ~/projects/api   # one turn, then exit (all three commands)
-claude-remote --yolo devbox ~/projects/api       # no permission prompts (all three commands)
-claude-remote sync devbox ~/projects/api         # refresh the mirror only
-claude-remote plugins status devbox ~/projects/api  # which plugins load, which settings decided, and why
-claude-remote plugins trust devbox ~/projects/api   # review and approve the remote host's plugins
-claude-remote plugins prune                         # remove install records of mirrors that are gone
+remote-coding-agent devbox ~/projects/api              # interactive session
+remote-coding-agent devbox ~/projects/api -- --model opus -c
+remote-coding-agent devbox ~/projects/api -- -p "run the tests"
+remote-coding-agent --print "run the tests" devbox ~/projects/api   # one turn, then exit (every provider)
+remote-coding-agent --yolo devbox ~/projects/api       # no permission prompts (every provider)
+remote-coding-agent sync devbox ~/projects/api         # refresh the mirror only
+remote-coding-agent plugins status devbox ~/projects/api  # which plugins load, which settings decided, and why
+remote-coding-agent plugins trust devbox ~/projects/api   # review and approve the remote host's plugins
+remote-coding-agent plugins prune                         # remove install records of mirrors that are gone
 ```
 
-Arguments after `--` go to `claude` unchanged. With `REMOTE_CODING_HOST` set, the host can be left out: `claude-remote ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
+Arguments after `--` go to `claude` unchanged. With `REMOTE_CODING_HOST` set, the host can be left out: `remote-coding-agent ~/projects/api`. A first argument that starts with `/`, `~` or `.` is the directory, so pass a relative directory as `./dir` or `~/dir`. `remote-dir` defaults to the remote home directory.
 
 ### Non-interactive runs, --yolo and trust
 
-`claude-remote`, `codex-remote` and `agy-remote` take the same options before `--`:
+Every provider takes the same options before `--`:
 
 | Option | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
 | `--print <prompt>`, `-p <prompt>` | `claude -p <prompt>` | `codex exec <prompt>` | `agy -p <prompt>` |
 | `--yolo` or `REMOTE_CODING_YOLO=1` | `--dangerously-skip-permissions`, without its warning dialog; remote plugins that wait for approval load for this session (named at launch, not recorded as approved) | `--dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust` | `--dangerously-skip-permissions` |
 
-`--print` exits with the agent's exit code, so scripts and CI can use it. With `agy-remote --print`, add `--yolo`: in print mode Antigravity refuses every tool it would ask about, the harness's remote tools too.
+`--print` exits with the agent's exit code, so scripts and CI can use it. With `remote-coding-agent --provider agy --print`, add `--yolo`: in print mode Antigravity refuses every tool it would ask about, the harness's remote tools too.
 
-The mirror is trusted on every start, so no trust prompt appears: `claude-remote` sets `hasTrustDialogAccepted` for the mirror directory in `~/.claude.json` (that one entry), `codex-remote` trusts it in its profile file, and `agy-remote` in its session settings.
+The mirror is trusted on every start, so no trust prompt appears: the Claude Code provider sets `hasTrustDialogAccepted` for the mirror directory in `~/.claude.json` (that one entry), `--provider codex` trusts it in its profile file, and `--provider agy` in its session settings.
 
 `--yolo` turns off the prompts that would stop a command before it runs: anything the model or a plugin asks for runs. Use it with a remote host and project you trust. The harness's own limits stay: Claude Code and Codex still have no local shell or file tools. Antigravity's `--dangerously-skip-permissions` may also approve the local commands and writes its session rules deny; this is not tested.
 
@@ -174,7 +176,7 @@ The mirror is trusted on every start, so no trust prompt appears: `claude-remote
 
 When `.claude/` or `.mcp.json` change on the remote machine (for instruction files, see [Remote instructions](#remote-instructions)):
 
-1. Ask Claude to call `mcp__harness__sync_context`, or run `claude-remote sync <host> <dir>` in another terminal.
+1. Ask Claude to call `mcp__harness__sync_context`, or run `remote-coding-agent sync <host> <dir>` in another terminal.
 2. Run `/reload-skills` for skills, or `/reload-plugins` for hooks, agents and plugins.
 3. Restart the session for `.mcp.json` and `~/.claude.json` MCP server changes.
 
@@ -183,19 +185,20 @@ When `.claude/` or `.mcp.json` change on the remote machine (for instruction fil
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `REMOTE_CODING_HOST` | none | Default SSH host when the command line names none. |
+| `REMOTE_CODING_PROVIDER` | `claude` | The provider when the command line has no `--provider`: `claude`, `codex` or `agy`. |
 | `REMOTE_CODING_SSH` | `ssh` | SSH command, with extra options if needed, such as `ssh -F ~/.ssh/work`. Split on whitespace. |
 | `REMOTE_CODING_HOME` | `~/.remote-coding-agent` | Where mirrors and generated MCP configs live. |
 | `REMOTE_CODING_CLAUDE` | `claude` | Claude Code executable. |
 | `REMOTE_CODING_EDITOR` | the default app | The editor that files pressed in the Remote files pane open in, such as `code` or `subl -n`, with the file's path added. Split on whitespace; quotes group. It must return once the window is open, so a terminal editor such as `vim` does not work. |
 | `REMOTE_CODING_ENV` | none | A remote shell command whose environment `bash` commands run with, loaded once per session. `NO_TMUX=1 zsh -ic` uses an interactive zsh, so `~/.zshrc` applies; `NO_TMUX` stands for whatever your `~/.zshrc` checks to skip auto-starting tmux. The command gets one argument, a script to run. Output from startup files is ignored. If it fails, `bash` uses the login environment and the first call says why. MCP servers from `.mcp.json`, `~/.claude.json` and plugins start in it too, as they would under a Claude Code started from that shell; their startup files' output is sent to `/dev/null`. Hooks and the `fs` server keep the faster login environment. |
 
-Each variable but `REMOTE_CODING_EDITOR` is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-agent`. The directories of earlier names, `~/.remote-coding-agent-cli`, `~/.remote-coding-tool-cli` and `~/.claude-remote`, are no longer used and can be deleted; plugin approvals from either earlier `plugin-trust.json` are copied over on first use. On remote hosts, `~/.cache/remote-coding-agent-cli` and `~/.cache/remote-coding-tool-cli` can be deleted too. Plugins installed while in an old mirror leave records in Claude Code's `installed_plugins.json`; `claude-remote plugins prune` lists them, and those of mirrors that are gone, and removes them after asking, keeping a copy of the file.
+Each variable but `REMOTE_CODING_EDITOR` is also read under its earlier `CLAUDE_REMOTE_` name, such as `CLAUDE_REMOTE_ENV`, when the `REMOTE_CODING_` one is unset, so existing shell setups keep working. Mirrors now live in `~/.remote-coding-agent`. The directories of earlier names, `~/.remote-coding-agent-cli`, `~/.remote-coding-tool-cli` and `~/.claude-remote`, are no longer used and can be deleted; plugin approvals from either earlier `plugin-trust.json` are copied over on first use. On remote hosts, `~/.cache/remote-coding-agent-cli` and `~/.cache/remote-coding-tool-cli` can be deleted too. Plugins installed while in an old mirror leave records in Claude Code's `installed_plugins.json`; `remote-coding-agent plugins prune` lists them, and those of mirrors that are gone, and removes them after asking, keeping a copy of the file.
 
 On Linux and macOS clients, connections reuse one SSH master connection for 10 minutes through `ControlMaster`. Windows OpenSSH does not support this, so each tool call opens a new connection.
 
 ## Security
 
-Plugins copied from the remote host run on the client: their hooks, MCP servers that use the plugin's own files, and mods. None loads before you approve its exact commit with `claude-remote plugins trust`, except under `--yolo`, which loads the waiting ones for that session and names them at launch.
+Plugins copied from the remote host run on the client: their hooks, MCP servers that use the plugin's own files, and mods. None loads before you approve its exact commit with `remote-coding-agent plugins trust`, except under `--yolo`, which loads the waiting ones for that session and names them at launch.
 
 There is no command policy. Claude can run any command the SSH account can run on the remote machine. Use an account without root or sudo rights, on machines you control.
 
@@ -214,17 +217,17 @@ With `REMOTE_CODING_ENV`, every command Claude runs inherits what your shell sta
 
 ## Codex and Antigravity
 
-`codex-remote` and `agy-remote` take the same arguments as `claude-remote` and give the agent the same remote tools: `remote` (`bash`, `context`), `fs` (the filesystem MCP server) and a local `harness` server with `sync_context`, all over SSH as described in [Remote tools](#remote-tools).
+`--provider codex` and `--provider agy` take the same arguments as the Claude Code provider and give the agent the same remote tools: `remote` (`bash`, `context`), `fs` (the filesystem MCP server) and a local `harness` server with `sync_context`, all over SSH as described in [Remote tools](#remote-tools).
 
 ```bash
-codex-remote devbox ~/projects/api                     # interactive Codex
-codex-remote devbox ~/projects/api -- exec "run the tests"
-agy-remote devbox ~/projects/api                       # interactive Antigravity CLI
-agy-remote devbox ~/projects/api -- -p "run the tests"
-codex-remote sync devbox ~/projects/api                # refresh the mirror only
+remote-coding-agent --provider codex devbox ~/projects/api                     # interactive Codex
+remote-coding-agent --provider codex devbox ~/projects/api -- exec "run the tests"
+remote-coding-agent --provider agy devbox ~/projects/api                       # interactive Antigravity CLI
+remote-coding-agent --provider agy devbox ~/projects/api -- -p "run the tests"
+remote-coding-agent --provider codex sync devbox ~/projects/api                # refresh the mirror only
 ```
 
-| | `codex-remote` | `agy-remote` |
+| | `--provider codex` | `--provider agy` |
 | --- | --- | --- |
 | Mirror | `~/.remote-coding-agent/codex/<host+path>` | `~/.remote-coding-agent/agy/<host+path>` |
 | Mirrored from the project | `.agents/skills`, `.codex/skills`, `.codex/hooks.json`, `.codex/agents` (with the remote's `~/.codex/agents`, registered as roles with `-c agents.<name>.config_file`, since Codex loads project agents only in a trusted project; an agent with MCP servers of its own is left out) | `.agents/skills`, `rules`, `workflows`, `hooks.json`, `mcp_config.json`, `plugins` |
@@ -236,9 +239,9 @@ codex-remote sync devbox ~/projects/api                # refresh the mirror only
 | Instruction snapshot (`AGENTS.md` in the mirror) | `~/.codex/AGENTS.override.md` or `AGENTS.md`, then `AGENTS.override.md` or `AGENTS.md` in each directory from the repository root down | `~/.gemini/GEMINI.md`, then `GEMINI.md` and `AGENTS.md` in each directory from the repository root down |
 | Tool names | `mcp__remote__bash`, `mcp__fs__*`, `mcp__harness__sync_context` | `mcp_remote_bash`, `mcp_fs_*`, `mcp_harness_sync_context` (registered eagerly) |
 
-Nothing is written to `~/.codex/config.toml` or `~/.gemini/antigravity-cli/settings.json`: Codex gets every setting as `-c` overrides, and Antigravity gets a `--settings` file that trusts the mirror for this session and adds the permission rules to your own. `codex-remote -- exec` adds `--skip-git-repo-check`, because the mirror is not a repository.
+Nothing is written to `~/.codex/config.toml` or `~/.gemini/antigravity-cli/settings.json`: Codex gets every setting as `-c` overrides, and Antigravity gets a `--settings` file that trusts the mirror for this session and adds the permission rules to your own. `remote-coding-agent --provider codex -- exec` adds `--skip-git-repo-check`, because the mirror is not a repository.
 
-Not carried over from `claude-remote`: the status row, the Remote files pane and `/remote-context`, which are Claude Code mods. The instruction snapshot is rewritten at launch and by `sync_context`, and applies in a new session. Antigravity's built-in tools cannot be removed, only denied: the model still sees `run_command` and `write_file`, and a call to them fails.
+Not carried over from the Claude Code provider: the status row, the Remote files pane and `/remote-context`, which are Claude Code mods. The instruction snapshot is rewritten at launch and by `sync_context`, and applies in a new session. Antigravity's built-in tools cannot be removed, only denied: the model still sees `run_command` and `write_file`, and a call to them fails.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -246,15 +249,15 @@ Not carried over from `claude-remote`: the status row, the Remote files pane and
 | `CODEX_REMOTE_CODEX`, `AGY_REMOTE_AGY` | `codex`, `agy` | The agent executable. On the remote host, `CODEX_REMOTE_CODEX` and `AGY_REMOTE_AGY` name the `codex` and `agy` that list its plugins. |
 | `AGY_REMOTE_CONFIG_DIR` | `~/.gemini/antigravity-cli` | Where `agy` keeps the `settings.json` whose permissions and trusted workspaces the session keeps. |
 
-`REMOTE_CODING_SSH`, `REMOTE_CODING_HOME` and `REMOTE_CODING_ENV` apply to all three commands.
+`REMOTE_CODING_SSH`, `REMOTE_CODING_HOME` and `REMOTE_CODING_ENV` apply to every provider.
 
 ## Live demo
 
-`demo/project` is a small project in which every Claude Code part that claude-remote handles carries a codeword: CLAUDE.md with an `@import`, rules, `CLAUDE.local.md`, AGENTS.md at the root (must not load) and in a subdirectory, a subdirectory CLAUDE.md, a skill with a script, an agent, a command, an output style, hooks in `settings.json` and `settings.local.json`, and a stdio MCP server in `.mcp.json`. `demo/setup.sh` puts it on a host as a git repository with a changed file, an untracked file, a linked worktree and a tmux session, so the status row and the files pane have something to show:
+`demo/project` is a small project in which every Claude Code part that remote-coding-agent handles carries a codeword: CLAUDE.md with an `@import`, rules, `CLAUDE.local.md`, AGENTS.md at the root (must not load) and in a subdirectory, a subdirectory CLAUDE.md, a skill with a script, an agent, a command, an output style, hooks in `settings.json` and `settings.local.json`, and a stdio MCP server in `.mcp.json`. `demo/setup.sh` puts it on a host as a git repository with a changed file, an untracked file, a linked worktree and a tmux session, so the status row and the files pane have something to show:
 
 ```bash
 pnpm demo ngosi                                   # or: bash demo/setup.sh ngosi [dir under the remote home]
-claude-remote ngosi ~/projects/remote-coding-agent-demo
+remote-coding-agent ngosi ~/projects/remote-coding-agent-demo
 pnpm demo --reset ngosi                           # removes the project, its -wt worktree and its tmux session
 ```
 

@@ -1,6 +1,6 @@
 ---
 name: demo-agents-skill
-description: Demo skill for codex-remote and agy-remote. Use when the user asks to run the agents demo skill.
+description: Demo skill for remote-coding-agent --provider codex and remote-coding-agent --provider agy. Use when the user asks to run the agents demo skill.
 ---
 
 # Agents demo skill

@@ -4,7 +4,7 @@ cmd=$1
 dir=$HOME/$2
 name=$(basename "$2")
 wt=$HOME/$2-wt
-# The demo's plugins, installed on this host for codex-remote and agy-remote to bring along.
+# The demo's plugins, installed on this host for remote-coding-agent --provider codex and remote-coding-agent --provider agy to bring along.
 marketplace=remote-coding-demo
 codex_plugin=demo-codex-plugin@$marketplace
 agy_plugin=demo-agy-global

@@ -27,7 +27,7 @@ const tools = {
       "Copy the remote project's .agents/skills, .codex/skills and .codex/hooks.json into the local mirror again, and rewrite the AGENTS.md snapshot of the remote instruction files. Call it after they change on the remote host. The changes apply in a new Codex session.",
     run: async () => {
       const { mirror, warnings } = await syncCodex(r);
-      return `Synced the remote context into ${mirror}. Skills, hooks and the AGENTS.md snapshot apply in a new session: ask the user to start one (/new, or restart codex-remote).${warnings ? `\nSkipped:\n${warnings}` : ""}`;
+      return `Synced the remote context into ${mirror}. Skills, hooks and the AGENTS.md snapshot apply in a new session: ask the user to start one (/new, or restart remote-coding-agent --provider codex).${warnings ? `\nSkipped:\n${warnings}` : ""}`;
     },
   },
   agy: {
@@ -35,7 +35,7 @@ const tools = {
       "Copy the remote project's .agents/ skills, rules, workflows, hooks and MCP config into the local mirror again, and rewrite the AGENTS.md snapshot of the remote instruction files. Call it after they change on the remote host. The changes apply in a new session.",
     run: async () => {
       const { mirror, warnings } = await syncAgy(r);
-      return `Synced the remote context into ${mirror}. The changes apply in a new session: ask the user to start one (/new, or restart agy-remote).${warnings ? `\nSkipped:\n${warnings}` : ""}`;
+      return `Synced the remote context into ${mirror}. The changes apply in a new session: ask the user to start one (/new, or restart remote-coding-agent --provider agy).${warnings ? `\nSkipped:\n${warnings}` : ""}`;
     },
   },
 }[agent];

@@ -150,7 +150,7 @@ test("the pane lists the remote root, folders first, with git marks", async ($, 
   expect(texts).toContain(".cache/");
 });
 
-test("outside a claude-remote session the row stays away", async ($, on) => {
+test("outside a remote-coding-agent session the row stays away", async ($, on) => {
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("fs.read", () => {
     throw new Error("ENOENT");

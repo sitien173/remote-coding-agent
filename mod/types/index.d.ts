@@ -1,4 +1,4 @@
-/** What claude-remote's status watcher writes next to the context mirror, as <mirror>.status.json. */
+/** What remote-coding-agent's status watcher writes next to the context mirror, as <mirror>.status.json. */
 export type RemoteStatus = {
   host: string;
   /** The project path, with the remote home shortened to ~. */
@@ -63,7 +63,7 @@ export type Activity = {
 /** One remote instruction file as mcp__remote__context lists it. */
 export type RemoteFile = { label: string; path: string; kind: "user" | "project" | "local" };
 
-/** The session's CLAUDE.md snapshot of the remote instruction files: claude-remote writes it at launch, /remote-context rewrites it. */
+/** The session's CLAUDE.md snapshot of the remote instruction files: remote-coding-agent writes it at launch, /remote-context rewrites it. */
 export type Snapshot = {
   files: RemoteFile[];
   /** The status checksum when the snapshot was taken. */

@@ -1,6 +1,6 @@
 ---
 name: demo-skill
-description: Demo skill for claude-remote. Use when the user asks to run the demo skill.
+description: Demo skill for remote-coding-agent. Use when the user asks to run the demo skill.
 ---
 
 Skill codeword: LOTUS.

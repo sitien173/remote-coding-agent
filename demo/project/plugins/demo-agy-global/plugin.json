@@ -1,5 +1,5 @@
 {
   "name": "demo-agy-global",
   "version": "1.0.0",
-  "description": "agy-remote demo: a global plugin, installed on the remote host"
+  "description": "remote-coding-agent --provider agy demo: a global plugin, installed on the remote host"
 }

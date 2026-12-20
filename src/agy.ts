@@ -134,7 +134,7 @@ function pointAtRemote(r: Remote, local: string, root: string, data: string, for
   rewriteHooks(r, join(local, "hooks.json"), root, `export ${exports.join(" ")}; `, sub);
 }
 
-/** The session prompt for Antigravity; agy-remote writes it to GEMINI.md in the mirror. */
+/** The session prompt for Antigravity; remote-coding-agent --provider agy writes it to GEMINI.md in the mirror. */
 export function agyPrompt(host: string, root: string, mirror: string, home: string): string {
   return remotePrompt({
     agent: "Antigravity",
