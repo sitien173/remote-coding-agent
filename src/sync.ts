@@ -181,23 +181,28 @@ export async function prepareHost(
 }
 
 /**
- * Marks dir as trusted in Claude Code's global config (~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR), as
- * accepting the trust dialog there would, so the mirror opens without it and print mode gets its full settings. Only
- * that one project entry changes; the file is replaced in one rename. Returns false when the file does not exist yet.
+ * Marks dirs as trusted in Claude Code's global config (~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR), as
+ * accepting the trust dialog there would (projects["<dir>"].hasTrustDialogAccepted), so the mirror and the
+ * directories added with --add-dir open without it and print mode gets their full settings. Only those project entries
+ * change; the file is replaced in one rename. Returns false when the file does not exist yet.
  */
-export function trustClaudeProject(dir: string): boolean {
+export function trustClaudeProject(...dirs: string[]): boolean {
   const file = join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json");
   if (!existsSync(file)) return false;
   const config = JSON.parse(readFileSync(file, "utf8")) as Json;
   const projects = (config.projects ?? {}) as Record<string, Json>;
-  const slashed = resolve(dir).replaceAll("\\", "/");
   // Claude Code has used both spellings of a Windows drive letter as a key.
   const keys = [
-    ...new Set([
-      slashed,
-      slashed.replace(/^[A-Z]:/, (d) => d.toLowerCase()),
-      slashed.replace(/^[a-z]:/, (d) => d.toUpperCase()),
-    ]),
+    ...new Set(
+      dirs.flatMap((dir) => {
+        const slashed = resolve(dir).replaceAll("\\", "/");
+        return [
+          slashed,
+          slashed.replace(/^[A-Z]:/, (d) => d.toLowerCase()),
+          slashed.replace(/^[a-z]:/, (d) => d.toUpperCase()),
+        ];
+      }),
+    ),
   ];
   if (keys.every((k) => projects[k]?.hasTrustDialogAccepted === true)) return true;
   for (const k of keys) projects[k] = { ...projects[k], hasTrustDialogAccepted: true };

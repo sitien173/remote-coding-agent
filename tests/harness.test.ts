@@ -763,7 +763,7 @@ test("the status watcher reports the remote branch, changes and worktree", async
   assert.equal(status().worktree, worktree.split("/").at(-1));
 });
 
-test("trustClaudeProject trusts one directory in Claude Code's global config and keeps the rest", () => {
+test("trustClaudeProject trusts the session's directories in Claude Code's global config and keeps the rest", () => {
   const file = join(env.CLAUDE_CONFIG_DIR, ".claude.json");
   const had = existsSync(file) ? readFileSync(file, "utf8") : undefined;
   try {
@@ -772,11 +772,18 @@ test("trustClaudeProject trusts one directory in Claude Code's global config and
     assert.ok(!existsSync(file));
     writeFileSync(file, JSON.stringify({ numStartups: 3, projects: { "/other": { allowedTools: ["a"] } } }));
     const dir = mkdtempSync(join(tmpdir(), "crh-trust-"));
-    assert.equal(trustClaudeProject(dir), true);
+    const user = `${dir}.user`;
+    const instructions = `${dir}.instructions`;
+    assert.equal(trustClaudeProject(dir, user, instructions), true);
     const config = JSON.parse(readFileSync(file, "utf8"));
     assert.equal(config.numStartups, 3);
     assert.deepEqual(config.projects["/other"], { allowedTools: ["a"] });
-    assert.equal(config.projects[fwd(resolve(dir))].hasTrustDialogAccepted, true);
+    for (const d of [dir, user, instructions])
+      assert.equal(config.projects[fwd(resolve(d))].hasTrustDialogAccepted, true);
+    // Already trusted: the file is left as it is.
+    const before = readFileSync(file, "utf8");
+    assert.equal(trustClaudeProject(user, dir), true);
+    assert.equal(readFileSync(file, "utf8"), before);
   } finally {
     if (had === undefined) rmSync(file, { force: true });
     else writeFileSync(file, had);

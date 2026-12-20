@@ -198,8 +198,9 @@ try {
     ...extra,
     ...(print === undefined ? [] : ["-p", print]),
   ];
-  // The mirror is the harness's own directory: trusted without the dialog, in print mode too.
-  trustClaudeProject(mirror);
+  // The mirror and the directories added with --add-dir are the harness's own: trusted without the dialog, in print
+  // mode too.
+  trustClaudeProject(mirror, ...(userDir ? [userDir] : []), synced.instructionsDir);
   await launchAgent({
     name: "claude-remote",
     command: setting("CLAUDE") ?? "claude",
